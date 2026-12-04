@@ -44,6 +44,9 @@ def _cancel_text(policy: list[dict]) -> str:
 def _rooms(bot: Any, p: Any) -> list[str]:
     out = []
     for rt in bot.repo.list_room_types(p.id):
+        if not av.usable_capacity(rt):
+            out.append(f"  ROOM TYPE '{rt.name}': capacity not saved in the dashboard; not offered to guests")
+            continue
         line = (f"  ROOM TYPE '{rt.name}': {rt.units} room(s), max {av.room_cap(rt)} adults and {rt.max_children} "
                 f"child(ren) per room")
         if rt.room_list:
@@ -79,6 +82,8 @@ def build_facts(bot: Any) -> str:
             out.append(f"  Policies: {pol}")
         if cancel := _cancel_text(p.cancel_policy):
             out.append(f"  Cancellation refund: {cancel}")
+        out.append(f"  Adults: persons above {p.adult_min_age} years (the owner's age rule; children are not asked or counted)"
+                   if p.adult_min_age is not None else "  Adults: the age rule is not saved yet (packages cannot be booked)")
         out.append(f"  Check-in {p.checkin_time}, check-out {p.checkout_time}. To confirm a booking the guest pays "
                    "an advance online now; the rest is paid at the property. (The advance amount comes only from the tools.)")
         if p.extra_bed_rate:

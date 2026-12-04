@@ -247,7 +247,10 @@ def test_8_an_invalid_amount_or_a_superseded_link_cannot_confirm_a_booking(world
 def test_9_a_missing_advance_setting_blocks_the_booking(world):
     w = world
     fake = with_real_railway_and_staff(w)
-    w.repo.save_property(replace(prop(w), advance_pct_set=False))  # the owner never saved the advance
+    doc = packages.doc_of(prop(w))
+    for pk in doc["packages"]:  # the owner never saved the packages' advance (the property's own is not used)
+        pk["advance_pct"] = None
+    w.repo.save_property(replace(prop(w), packages=doc))
     enquire(w)
     confirm(w)
     assert w.repo.list_package_bookings(w.p2.id) == [] and fake.created == []  # no units held, no link

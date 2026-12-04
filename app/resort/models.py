@@ -25,14 +25,17 @@ class Property:
     city: str = ""
     place: str = ""  # how guests say it: "Kanthalloor, Munnar". Shown in the bot's first question
     description: str = ""
-    checkin_time: str = "14:00"
-    checkout_time: str = "11:00"
-    advance_pct: int = 50  # % of the total paid online to confirm
+    # Owner settings with NO default: "" / None = not saved yet. Anything that needs one refuses with a clear message.
+    checkin_time: str = ""  # HH:MM, required before a booking is held
+    checkout_time: str = ""  # HH:MM, required before a booking is held
+    advance_pct: int | None = None  # % of the total paid online (property level; packages and room types have their own)
     advance_pct_set: bool = False  # True once the owner saved advance_pct in the dashboard (package bookings need it)
+    # Adults are persons above this age (owner's rule, set in the dashboard). Children are not asked or counted.
+    adult_min_age: int | None = None
     # Kanthalloor package payment links: minutes before an unpaid hold (and its link) ends. Set in the dashboard, saved
     # with each package booking. None = not set: package payment links are refused until the owner saves it.
     package_link_minutes: int | None = None
-    gst_pct: int = 0  # 0 = rates already include GST
+    gst_pct: int | None = None  # saved in the dashboard (0 = rates already include GST); None = not saved yet
     address: str = ""
     map_url: str = ""
     photo_urls: list[str] = field(default_factory=list)
@@ -47,11 +50,9 @@ class Property:
     early_checkin_time: str = ""  # e.g. "06:00"; empty = early check-in not offered
     early_checkin_rate: int = 0  # rupees per room
     gstin: str = ""  # shown on invoices
-    invoice_prefix: str = "INV"
+    invoice_prefix: str = ""  # required for invoices (dashboard); "" = not saved yet
     # Refund of the amount paid, by days left before check-in (first row whose days_before <= days left wins).
-    cancel_policy: list[dict] = field(default_factory=lambda: [
-        {"days_before": 7, "retention_pct": 10}, {"days_before": 3, "retention_pct": 25},
-        {"days_before": 2, "retention_pct": 50}, {"days_before": 0, "retention_pct": 100}])
+    cancel_policy: list[dict] = field(default_factory=list)  # the owner's tiers; [] = none saved yet
     # Owner answers (FAQ, 2026-11-27): [{"id", "topic", "examples", "text"}]; the agent's owner_answer tool sends "text"
     # word for word. None = never set (the seed may fill it once); [] = the owner deleted them all.
     owner_answers: list[dict] | None = None
@@ -60,6 +61,9 @@ class Property:
     pricing: str = "room"
     # The per-person package content the owner edits in the dashboard (app/resort/packages.py): packages, stays, sections
     packages: dict = field(default_factory=dict)
+    # Bumped on every saved change to `packages`. A form carries the version it was loaded with; a save from an older
+    # version is refused (dashboard conflict), so two administrators cannot silently overwrite each other's packages.
+    packages_version: int = 0
     id: str = field(default_factory=lambda: new_id("P"))
 
 
@@ -71,9 +75,11 @@ class RoomType:
     property_id: str
     name: str
     units: int = 1  # how many of these rooms the property has
-    max_adults: int = 2  # per room
-    max_children: int = 1  # per room
-    max_occupancy: int = 3  # adults + children per room
+    # Room capacity, saved in the dashboard. None = not saved yet: the room type is not offered until it is set.
+    max_adults: int | None = None  # the most adults one room takes
+    adults_per_room_default: int | None = None  # adults put in each room by default (the guest may ask for fewer rooms)
+    max_children: int | None = None  # per room
+    max_occupancy: int | None = None  # adults + children per room
     base_rate: int = 0  # per room per night, rupees
     weekend_rate: int | None = None  # Fri and Sat nights, if different
     description: str = ""
@@ -134,6 +140,9 @@ class Booking:
     notes: str = ""
     group_id: str = ""  # one stay split over room types (1 Basic + 1 Standard): every part has the first part's id
     advance_pct: int = 0  # the room category's advance % this booking was priced with (snapshot; 0 = before it was stored)
+    # Terms copied from the property when the booking was first stored: {"checkin_time", "checkout_time",
+    # "cancel_policy"}. Later dashboard edits never change them. {} = booking stored before terms were recorded.
+    terms: dict = field(default_factory=dict)
     id: str = field(default_factory=lambda: new_id("RB"))
 
     @property

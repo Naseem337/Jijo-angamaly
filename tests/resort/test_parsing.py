@@ -8,7 +8,7 @@ import pytest
 
 from app.resort.availability import check_dates, min_rooms, room_options
 from app.resort.chat import ChatMixin, latin_style, parse_stay
-from app.resort.models import RoomType
+from owner_settings import RoomType
 
 TODAY = date(2026, 11, 18)
 

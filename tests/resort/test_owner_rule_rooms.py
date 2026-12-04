@@ -20,7 +20,7 @@ from app.resort.agent.state import Enquiry
 from app.resort.agent.tools import TOOL_SCHEMAS, AgentTools
 from app.resort.chat import parse_stay
 from app.resort.i18n import HN, MN, S, TN, t
-from app.resort.models import RoomType
+from owner_settings import RoomType
 
 STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12"}
 QUESTION = "Do you need an extra bed?"

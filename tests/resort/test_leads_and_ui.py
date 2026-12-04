@@ -12,7 +12,8 @@ from app.resort import leads as leads_mod
 from app.resort import seed
 from app.resort.dashboard.deps import BASE, get_repo, now_utc
 from app.resort.db import ResortRepo
-from app.resort.models import Guest, Property, RoomType
+from app.resort.models import Guest
+from owner_settings import Property, RoomType
 from app.resort.dashboard import integrations
 from fastapi.testclient import TestClient
 from tests.resort.test_ops import env, login, make, no_whatsapp, post  # noqa: F401  (fixtures)
@@ -115,32 +116,19 @@ def test_collections_has_one_date_range_field_and_no_help_clutter(env):
     assert "Click a day to see who is staying" not in client.get(f"{BASE}/calendar").text
 
 
-def test_old_stand_in_text_is_removed_from_existing_data(tmp_path):
-    repo = ResortRepo(tmp_path / "r.sqlite3")
-    pz = repo.save_property(Property("Pozhiyoram Resort", description="PLACEHOLDER description: replace with the real one."))
-    kt = repo.save_property(Property("Vibes Kanthalloor", description="PLACEHOLDER description: replace with the real one."))
-    for prop in (pz, kt):
-        repo.save_room_type(RoomType(prop.id, "Deluxe Room (placeholder)", units=3, base_rate=4500, description="PLACEHOLDER"))
-    lines = seed.seed(repo)
-    assert any("Upgraded" in line for line in lines)
-    props = {p.name: p for p in repo.list_properties(active_only=False)}
-    assert props["Pozhiyoram Resort"].active and not props["Vibes Kanthalloor"].active
-    every = [p.description for p in props.values()]
-    for prop in props.values():
-        every += [r.name + " " + r.description for r in repo.list_room_types(prop.id, active_only=False)]
-    assert not any("placeholder" in text.lower() for text in every)
-    assert [r.name for r in repo.list_room_types(props["Vibes Kanthalloor"].id, active_only=False)] == ["Deluxe Room"]
-    assert [r.name for r in repo.list_room_types(props["Pozhiyoram Resort"].id)] == ["Beach View AC Room"]
-    assert seed.seed(repo)[0] == "Properties already exist: nothing seeded."  # a second run changes nothing
-
-
-def test_fresh_seed_has_no_stand_in_wording_and_only_alleppey_is_open(tmp_path):
+def test_seed_creates_only_the_owner_and_never_touches_existing_business_data(tmp_path):
+    """No invented property, room, rate or package: a fresh seed has none, and a seed over existing data changes nothing."""
     repo = ResortRepo(tmp_path / "r.sqlite3")
     seed.seed(repo)
-    assert [p.name for p in repo.list_properties()] == ["Pozhiyoram Resort"]
-    kanthalloor = next(p for p in repo.list_properties(active_only=False) if not p.active)
-    texts = [kanthalloor.description] + [r.name + r.description for r in repo.list_room_types(kanthalloor.id, active_only=False)]
-    assert not any("placeholder" in t.lower() for t in texts)
+    assert repo.list_properties(active_only=False) == []  # a fresh install has no business data
+    assert repo.get_user("owner@resort.local") is not None
+    owned = repo.save_property(Property("Owner's Resort", description="Owner's own words", advance_pct=40))
+    repo.save_room_type(RoomType(owned.id, "Owner's room", units=2, base_rate=1234, advance_pct=25))
+    before = (repo.get_property(owned.id), repo.list_room_types(owned.id, active_only=False))
+    lines = seed.seed(repo)
+    assert "Owner user already exists." in lines
+    after = (repo.get_property(owned.id), repo.list_room_types(owned.id, active_only=False))
+    assert after == before  # the owner's property, rooms and prices are exactly as saved
 
 
 def test_owner_login_comes_from_the_settings(tmp_path, monkeypatch):

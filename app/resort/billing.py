@@ -68,6 +68,8 @@ def split_gst(amount: int, pct: int) -> tuple[int, int, int, int]:
 
 def folio(b: Booking, charges: list[Charge], refunds: list[Refund], prop: Property | None,
           room_name: str = "") -> Folio:
+    if prop is not None and prop.gst_pct is None:  # the owner's GST % (0 = included), saved in the dashboard
+        raise ValueError(f"the GST % for {prop.name or 'this property'} is not set in the dashboard")
     pct = prop.gst_pct if prop else 0
     nights = b.nights
     label = f"{room_name or 'Room'} x {b.rooms}" if room_name else f"Room x {b.rooms}"
@@ -136,7 +138,9 @@ def payments_of(b: Booking) -> list[Payment]:
 
 
 def invoice_number(b: Booking, prop: Property | None) -> str:
-    prefix = (prop.invoice_prefix if prop and prop.invoice_prefix else "INV").strip() or "INV"
+    if not (prop and prop.invoice_prefix):  # the owner's prefix, saved in the dashboard; never a guessed one
+        raise ValueError("the invoice prefix is not set in the dashboard (Properties > edit > invoice prefix)")
+    prefix = prop.invoice_prefix
     year = b.created_at.astimezone(IST).year if b.created_at else date.today().year
     return f"{prefix}-{year}-{b.id.split('-')[-1]}"
 

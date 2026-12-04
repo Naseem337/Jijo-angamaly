@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.resort.models import RoomType
+from owner_settings import RoomType
 from test_bot import GUEST, reply, say, tool, world  # noqa: F401  (fixture)
 
 FORM = "Please share these details:"

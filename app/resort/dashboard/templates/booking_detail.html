@@ -18,8 +18,8 @@
 
 <section class="bd-strip">
   <div class="bd-cells">
-    <div><small>Check in</small><b>{{ b.check_in.strftime('%d %b %Y') }}</b>{% if prop %}<span>from {{ prop.checkin_time }}</span>{% endif %}</div>
-    <div><small>Check out</small><b>{{ b.check_out.strftime('%d %b %Y') }}</b>{% if prop %}<span>by {{ prop.checkout_time }}</span>{% endif %}</div>
+    <div><small>Check in</small><b>{{ b.check_in.strftime('%d %b %Y') }}</b>{% if prop %}<span>from {{ shown_in or 'time not set' }}</span>{% endif %}</div>
+    <div><small>Check out</small><b>{{ b.check_out.strftime('%d %b %Y') }}</b>{% if prop %}<span>by {{ shown_out or 'time not set' }}</span>{% endif %}</div>
     <div><small>Nights</small><b>{{ b.nights }}</b></div>
     <div><small>Room</small><b>{{ rt.name if rt else '' }}{% if b.rooms > 1 %} × {{ b.rooms }}{% endif %}</b>{% if b.room_numbers %}<span>#{{ b.room_numbers }}</span>{% endif %}</div>
     <div><small>Guests</small><b>{{ b.adults }} adults{% if b.children %}, {{ b.children }} children{% endif %}</b></div>
@@ -55,7 +55,7 @@
     {% if b.razorpay_payment_id %}<dt>Razorpay payment ID</dt><dd><code>{{ b.razorpay_payment_id }}</code>{{ copy(b.razorpay_payment_id) }}</dd>{% endif %}
     {% if b.payment_link_id %}<dt>Payment link ID</dt><dd><code>{{ b.payment_link_id }}</code>{{ copy(b.payment_link_id) }}</dd>{% endif %}
     {% if b.payment_link_url %}<dt>Payment link</dt><dd class="wrap"><a href="{{ b.payment_link_url }}" rel="noopener" target="_blank">{{ b.payment_link_url }}</a>{{ copy(b.payment_link_url) }}</dd>{% endif %}
-    <dt>Advance due ({{ prop.advance_pct if prop else '' }}%)</dt><dd>{{ b.advance|rupees }}</dd>
+    <dt>Advance due{% if b.advance_pct %} ({{ b.advance_pct }}%){% else %} (% not recorded){% endif %}</dt><dd>{{ b.advance|rupees }}</dd>
     <dt>Amount paid</dt><dd>{{ b.paid_amount|rupees }}</dd>
     {% if f.refunded %}<dt>Refunded</dt><dd>{{ f.refunded|rupees }}</dd>{% endif %}
     <dt>Balance still to pay</dt><dd>{{ f.balance|rupees }}</dd>
@@ -185,8 +185,8 @@
     <div class="modal-head"><h3>Cancel booking {{ b.id }}</h3><button type="button" class="btn ghost sm" data-close aria-label="Close">{{ icon('x') }}</button></div>
     <label class="field"><span>Reason <i class="req">*</i></span><input name="reason" required maxlength="200" placeholder="e.g. Guest changed plans"></label>
     {% if b.paid_amount %}
-    <div class="callout">Policy: {{ sugg_pct }}% of {{ b.paid_amount|rupees }} paid comes back, which is <b>{{ sugg_amount|rupees }}</b>.{% if prop and prop.cancel_policy %}<small class="block">{% for r in prop.cancel_policy %}{{ r.days_before }}+ days before: {{ (r.retention_pct ~ '% charge') if r.retention_pct is defined else (r.refund_pct ~ '% refund') }}{{ ' · ' if not loop.last }}{% endfor %}</small>{% endif %}</div>
-    <label class="field"><span>Refund amount (₹)</span><input type="number" name="refund_amount" min="0" max="{{ left_to_refund }}" value="{{ sugg_amount }}">
+    <div class="callout">{% if sugg_pct is none %}No cancellation tiers were saved for this booking, so no refund is suggested. Enter the refund amount yourself, or add tiers under Properties.{% else %}Policy: {{ sugg_pct }}% of {{ b.paid_amount|rupees }} paid comes back, which is <b>{{ sugg_amount|rupees }}</b>.{% endif %}{% if prop and prop.cancel_policy %}<small class="block">{% for r in prop.cancel_policy %}{{ r.days_before }}+ days before: {{ (r.retention_pct ~ '% charge') if r.retention_pct is defined else (r.refund_pct ~ '% refund') }}{{ ' · ' if not loop.last }}{% endfor %}</small>{% endif %}</div>
+    <label class="field"><span>Refund amount (₹)</span><input type="number" name="refund_amount" min="0" max="{{ left_to_refund }}" value="{{ sugg_amount if sugg_amount is not none else '' }}">
       <div class="quick-amounts"><button type="button" class="chip-btn" data-fill="refund_amount" data-amount="0">No refund</button><button type="button" class="chip-btn" data-fill="refund_amount" data-amount="{{ sugg_amount }}">Policy {{ sugg_amount|rupees }}</button><button type="button" class="chip-btn" data-fill="refund_amount" data-amount="{{ left_to_refund }}">Full {{ left_to_refund|rupees }}</button></div></label>
     <label class="field"><span>Refund paid by</span><select name="method" data-needs="upi,bank_transfer">{% for key, label in refund_methods.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
     <label class="field"><span>Reference / transaction ID</span><input name="ref" data-ref placeholder="Needed for UPI and bank transfer"></label>

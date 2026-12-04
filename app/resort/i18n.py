@@ -119,8 +119,8 @@ S: dict[str, dict[str, str]] = {
     "photos_sent": _t(*["All the photos are sent above."] * 4),
     "dates_for_availability": _t(*["To check which rooms are available, we need your check-in and check-out dates."] * 4),
     "rooms_plain": _t(*["For {persons} persons: {rooms} room(s)."] * 4),
-    "rooms_note": _t(*["For {persons} persons, {rooms} rooms are needed (2 per room). Or {persons} persons can stay in "
-                       "{fewer} room(s), up to 3 per room."] * 4),
+    "rooms_note": _t(*["For {persons} persons, {rooms} rooms are needed ({base} per room). Or {persons} persons can stay in "
+                       "{fewer} room(s), up to {per_room} per room."] * 4),
     "extra_bed": _t(*["{beds} extra bed(s) added: ₹{rate} per bed per night."] * 4),
     "price_answer": _t(*["{rooms} room(s), {room}{beds}, {dates} ({nights} nights): total {total}."] * 4),
     "price_beds": _t(*[" + {beds} extra bed(s)"] * 4),
@@ -128,11 +128,11 @@ S: dict[str, dict[str, str]] = {
     "past_date": _t(*["{day} has already passed. Please send your check-in and check-out dates again."] * 4),
     "rooms_beds": _t(*["For {persons} persons: {rooms} room(s) + {beds} extra bed(s) (₹{rate} per extra bed per night)."] * 4),
     "rooms_none_alt": _t(*["Sorry, rooms are not available for your dates. Rooms are free on {dates}."] * 4),
-    "beds_offer": _t(*["{persons} persons fit in {rooms} rooms (up to 3 per room). Shall I go ahead with {rooms} "
+    "beds_offer": _t(*["{persons} persons fit in {rooms} rooms (up to {per_room} per room). Shall I go ahead with {rooms} "
                        "rooms?"] * 4),
     "rooms_most": _t(*["For your dates {rooms} room(s) are free, enough for up to {cap} persons. Please tell me how many "
                        "persons will come, or send other dates for all {persons}."] * 4),
-    "min_rooms": _t(*["Max 3 persons per room, so {persons} persons need at least {rooms} rooms."] * 4),
+    "min_rooms": _t(*["Max {per_room} persons per room, so {persons} persons need at least {rooms} rooms."] * 4),
     # owner, 2026-11-27: a group bigger than the free rooms on their dates (agent), word for word in every language
     "group_too_big": _t(*["Sorry, At present we have only availability of {free_rooms} Rooms for your dates, which can "
                           "accommodate upto {max_people} People Maximum. For your requirement, additional Rooms may be "
@@ -271,8 +271,8 @@ MN = {
     "ask_extra_bed": "Extra bed venamo?",
     "ask_extra_beds": "Ethra extra bed venam?",
     "extra_beds_max": "Ningalude room-inu max {max} extra bed mathram, athinal {max} add cheythu.",
-    "rooms_note": "{persons} perkku {rooms} rooms venam (oru room-il 2 per). Allenkil {fewer} room-il {persons} perkkum "
-                  "nikkam (oru room-il max 3).",
+    "rooms_note": "{persons} perkku {rooms} rooms venam (oru room-il {base} per). Allenkil {fewer} room-il {persons} perkkum "
+                  "nikkam (oru room-il max {per_room}).",
     "extra_bed": "{beds} extra bed add cheyyum: oru bed-inu ₹{rate} per night.",
     "price_answer": "{rooms} room, {room}{beds}, {dates} ({nights} night): motham {total}.",
     "price_beds": " + {beds} extra bed",
@@ -280,10 +280,10 @@ MN = {
     "past_date": "{day} kazhinju poyi. Check-in, check-out dates onnu koodi ayakkamo?",
     "rooms_beds": "{persons} perkku {rooms} room + {beds} extra bed venam (oru extra bed-inu ₹{rate} per night).",
     "rooms_none_alt": "Sorry, ningalude dates-il rooms available alla. {dates} dates-il rooms und.",
-    "beds_offer": "{persons} perkku {rooms} rooms-il set aakam (oru room-il max 3 per). {rooms} rooms book cheyyatte?",
+    "beds_offer": "{persons} perkku {rooms} rooms-il set aakam (oru room-il max {per_room} per). {rooms} rooms book cheyyatte?",
     "rooms_most": "Ningalude dates-il {rooms} rooms free undu, {cap} perkku vare. Ethra per varum ennu parayamo, "
                   "allenkil {persons} perkkum vere dates ayakkamo.",
-    "min_rooms": "Oru room-il max 3 per, athukond {persons} perkku kurachu {rooms} rooms venam.",
+    "min_rooms": "Oru room-il max {per_room} per, athukond {persons} perkku kurachu {rooms} rooms venam.",
     "owner_will_help": "Please team-ine direct contact cheyyuka: {numbers}.",
     "pay_failed_link": "Payment link ippo undaakkaan pattiyilla. Please team-ine direct contact cheyyuka: {numbers}.",
     "room_not_free": "Sorry, ningalude dates-il {room} free alla.",
@@ -362,8 +362,8 @@ TN = {
     "ask_extra_bed": "Extra bed venumaa?",
     "ask_extra_beds": "Evvalavu extra bed venum?",
     "extra_beds_max": "Ungal room-ku max {max} extra bed than, athanaala {max} add pannitom.",
-    "rooms_note": "{persons} perukku {rooms} rooms venum (oru room-la 2 per). Illana {fewer} room-la {persons} perum "
-                  "thangalam (oru room-la max 3).",
+    "rooms_note": "{persons} perukku {rooms} rooms venum (oru room-la {base} per). Illana {fewer} room-la {persons} perum "
+                  "thangalam (oru room-la max {per_room}).",
     "extra_bed": "{beds} extra bed add pannuvom: oru bed-ku ₹{rate} per night.",
     "price_answer": "{rooms} room, {room}{beds}, {dates} ({nights} night): total {total}.",
     "price_beds": " + {beds} extra bed",
@@ -371,10 +371,10 @@ TN = {
     "past_date": "{day} mudinjiduchu. Check-in, check-out dates innoru thadava anuppunga.",
     "rooms_beds": "{persons} perukku {rooms} room + {beds} extra bed venum (oru extra bed ₹{rate} per night).",
     "rooms_none_alt": "Sorry, unga dates-la rooms illa. {dates} dates-la rooms irukku.",
-    "beds_offer": "{persons} perukku {rooms} rooms-la adjust pannalam (oru room-la max 3 per). {rooms} rooms book pannatuma?",
+    "beds_offer": "{persons} perukku {rooms} rooms-la adjust pannalam (oru room-la max {per_room} per). {rooms} rooms book pannatuma?",
     "rooms_most": "Unga dates-la {rooms} rooms free irukku, {cap} per varaikkum. Evlo per varuvaanga nu sollunga, "
                   "illa {persons} perukkum vera dates anuppunga.",
-    "min_rooms": "Oru room-la max 3 per, so {persons} perukku kammiyaa {rooms} rooms venum.",
+    "min_rooms": "Oru room-la max {per_room} per, so {persons} perukku kammiyaa {rooms} rooms venum.",
     "failed": "Payment nadakkala pola irukku. Innoru thadava try pannunga:",
     "retry_link": "{url}",
     "pending": "Payment link innum {minutes} nimisham irukku: {url}",
@@ -427,8 +427,8 @@ HN = {
     "ask_extra_bed": "Kya aapko extra bed chahiye?",
     "ask_extra_beds": "Aapko kitne extra bed chahiye?",
     "extra_beds_max": "Aapke rooms ke liye max {max} extra bed hi mil sakte hain, isliye {max} add kiye.",
-    "rooms_note": "{persons} logon ke liye {rooms} rooms chahiye (ek room mein 2 log). Ya {fewer} room mein {persons} "
-                  "log reh sakte hain (ek room mein max 3).",
+    "rooms_note": "{persons} logon ke liye {rooms} rooms chahiye (ek room mein {base} log). Ya {fewer} room mein {persons} "
+                  "log reh sakte hain (ek room mein max {per_room}).",
     "extra_bed": "{beds} extra bed add karenge: ek bed ka ₹{rate} per night.",
     "price_answer": "{rooms} room, {room}{beds}, {dates} ({nights} night): total {total}.",
     "price_beds": " + {beds} extra bed",
@@ -436,10 +436,10 @@ HN = {
     "past_date": "{day} nikal chuka hai. Check-in aur check-out dates phir se bhejiye.",
     "rooms_beds": "{persons} logon ke liye {rooms} room + {beds} extra bed chahiye (ek extra bed ₹{rate} per night).",
     "rooms_none_alt": "Sorry, aapki dates par rooms available nahi hain. {dates} ko rooms free hain.",
-    "beds_offer": "{persons} logon ke liye {rooms} rooms mein ho jayega (ek room mein max 3 log). {rooms} rooms book karun?",
+    "beds_offer": "{persons} logon ke liye {rooms} rooms mein ho jayega (ek room mein max {per_room} log). {rooms} rooms book karun?",
     "rooms_most": "Aapki dates par {rooms} rooms free hain, {cap} logon tak. Kitne log aayenge bataiye, "
                   "ya sabhi {persons} ke liye doosri dates bhejiye.",
-    "min_rooms": "Ek room mein max 3 log, isliye {persons} logon ke liye kam se kam {rooms} rooms chahiye.",
+    "min_rooms": "Ek room mein max {per_room} log, isliye {persons} logon ke liye kam se kam {rooms} rooms chahiye.",
     "failed": "Lagta hai payment nahi hua. Ek baar phir try kijiye:",
     "retry_link": "{url}",
     "pending": "Payment link abhi {minutes} minute aur chalega: {url}",

@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS package_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT,
 LEASE_TTL = 120  # seconds: a lease whose holder died is taken over after this (the holder's work takes far less)
 
 
+class PackagesConflict(RuntimeError):
+    """The package data changed after the form was loaded: the save was refused and nothing was written."""
+
+
 class LeaseBusy(RuntimeError):
     """Another request (in this process or another one) holds the lease for this booking or guest."""
 
@@ -145,6 +149,37 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat() if value else None
 
 
+OWNER_RULE_ADULT_AGE = 6  # the owner's rule (2026-11-24): adults are persons above 6 years. Kept once, then editable.
+OWNER_RULE_ADULTS_PER_ROOM = 2  # the room rule the code had before it was saved per room (default 2 adults per room)
+
+
+def _keep_owner_rules_once(repo: "ResortRepo") -> None:
+    """Existing data only: a setting the code used to assume is written once into each row that lacks the key, so the
+    current bookings and rooms keep their behaviour. A row that has the key (saved by the owner, even blank) is never
+    changed, and a fresh database has no rows, so nothing is written there."""
+    with repo._tx() as db:
+        for row in db.execute("SELECT id, data FROM properties").fetchall():
+            data = json.loads(row["data"])
+            if "adult_min_age" not in data:
+                data["adult_min_age"] = OWNER_RULE_ADULT_AGE
+                db.execute("UPDATE properties SET data=? WHERE id=?", (json.dumps(data), row["id"]))
+        for row in db.execute("SELECT id, data FROM room_types").fetchall():
+            data = json.loads(row["data"])
+            if "adults_per_room_default" not in data and isinstance(data.get("max_occupancy"), int):
+                data["adults_per_room_default"] = min(OWNER_RULE_ADULTS_PER_ROOM, data["max_occupancy"])
+                db.execute("UPDATE room_types SET data=? WHERE id=?", (json.dumps(data), row["id"]))
+
+
+def _terms_of_property(db: sqlite3.Connection, property_id: str) -> dict:
+    """The property's current terms, copied into a new booking so later edits never change it."""
+    row = db.execute("SELECT data FROM properties WHERE id=?", (property_id,)).fetchone()
+    if row is None:
+        return {}
+    data = json.loads(row["data"])
+    return {"checkin_time": data.get("checkin_time", ""), "checkout_time": data.get("checkout_time", ""),
+            "cancel_policy": data.get("cancel_policy", [])}
+
+
 def _booking(row: sqlite3.Row) -> Booking:
     return Booking(
         id=row["id"], property_id=row["property_id"], room_type_id=row["room_type_id"],
@@ -158,7 +193,7 @@ def _booking(row: sqlite3.Row) -> Booking:
         payment_ref=row["payment_ref"], amount_paid=row["amount_paid"], payment_note=row["payment_note"],
         received_by=row["received_by"], checked_in_at=_dt(row["checked_in_at"]),
         checked_out_at=_dt(row["checked_out_at"]), room_numbers=row["room_numbers"], group_id=row["group_id"],
-        advance_pct=row["advance_pct"],
+        advance_pct=row["advance_pct"], terms=json.loads(row["terms"] or "{}"),
         cancel_reason=row["cancel_reason"], notes=row["notes"])
 
 
@@ -185,14 +220,18 @@ class ResortRepo:
                          ("amount_paid", "INTEGER NOT NULL DEFAULT 0"), ("payment_note", "TEXT NOT NULL DEFAULT ''"),
                          ("received_by", "TEXT NOT NULL DEFAULT ''"), ("checked_in_at", "TEXT"), ("checked_out_at", "TEXT"),
                          ("room_numbers", "TEXT NOT NULL DEFAULT ''"), ("cancel_reason", "TEXT NOT NULL DEFAULT ''"),
-                         ("group_id", "TEXT NOT NULL DEFAULT ''"), ("advance_pct", "INTEGER NOT NULL DEFAULT 0")):
+                         ("group_id", "TEXT NOT NULL DEFAULT ''"), ("advance_pct", "INTEGER NOT NULL DEFAULT 0"),
+                         ("terms", "TEXT NOT NULL DEFAULT '{}'")):
             if col not in have:  # databases created before payment details were stored
                 self._db.execute(f"ALTER TABLE bookings ADD COLUMN {col} {ddl}")
         if "wamid" not in {r["name"] for r in self._db.execute("PRAGMA table_info(chat)")}:
             self._db.execute("ALTER TABLE chat ADD COLUMN wamid TEXT NOT NULL DEFAULT ''")
         self._db.execute("CREATE INDEX IF NOT EXISTS chat_wamid ON chat(wamid)")
+        _keep_owner_rules_once(self)
         if "phone" not in {r["name"] for r in self._db.execute("PRAGMA table_info(package_bookings)")}:
             self._db.execute("ALTER TABLE package_bookings ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+        if "caption" not in {r["name"] for r in self._db.execute("PRAGMA table_info(photo_info)")}:
+            self._db.execute("ALTER TABLE photo_info ADD COLUMN caption TEXT NOT NULL DEFAULT ''")  # owner's caption
         # At most one open (held or paid) package booking per guest, stay and dates: the database refuses a second one,
         # whatever process asks.
         self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS package_open_once ON package_bookings "
@@ -264,9 +303,35 @@ class ResortRepo:
     # ------------------------------------------------------------------ properties
 
     def save_property(self, p: Property) -> Property:
-        self._run("INSERT INTO properties(id, data) VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-                  (p.id, json.dumps(p.__dict__, ensure_ascii=False)))
+        """Saves the whole property. Its package content is only changed by a save made from the current version
+        (see save_package_doc): a stale copy of the property can never overwrite newer package data."""
+        with self._tx():
+            row = self._db.execute("SELECT data FROM properties WHERE id=?", (p.id,)).fetchone()
+            if row is not None:
+                stored = json.loads(row["data"])
+                stored_version = int(stored.get("packages_version", 0))
+                if p.packages_version != stored_version:  # loaded before the latest package save: keep the stored packages
+                    p.packages, p.packages_version = stored.get("packages") or {}, stored_version
+                elif p.packages != (stored.get("packages") or {}):
+                    p.packages_version = stored_version + 1
+            self._db.execute("INSERT INTO properties(id, data) VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                             (p.id, json.dumps(p.__dict__, ensure_ascii=False)))
         return p
+
+    def save_package_doc(self, property_id: str, doc: dict, expected_version: int) -> int:
+        """Compare-and-swap for the package content: written only when the stored version is still `expected_version`.
+        One transaction (BEGIN IMMEDIATE): either the whole new content is saved, or PackagesConflict and nothing changes."""
+        with self._tx():
+            row = self._db.execute("SELECT data FROM properties WHERE id=?", (property_id,)).fetchone()
+            if row is None:
+                raise KeyError(property_id)
+            stored = json.loads(row["data"])
+            current = int(stored.get("packages_version", 0))
+            if current != expected_version:
+                raise PackagesConflict(f"stored version {current}, form version {expected_version}")
+            stored["packages"], stored["packages_version"] = doc, current + 1
+            self._db.execute("UPDATE properties SET data=? WHERE id=?", (json.dumps(stored, ensure_ascii=False), property_id))
+        return current + 1
 
     def get_property(self, property_id: str) -> Property | None:
         row = self._one("SELECT data FROM properties WHERE id=?", (property_id,))
@@ -601,14 +666,14 @@ class ResortRepo:
             "INSERT INTO bookings(id, property_id, room_type_id, guest_phone, guest_name, language, check_in, "
             "check_out, adults, children, rooms, total, advance, status, created_at, hold_expires_at, paid_at, "
             "payment_link_id, payment_link_url, razorpay_payment_id, notes, payment_method, payment_ref, amount_paid, "
-            "payment_note, received_by, checked_in_at, checked_out_at, room_numbers, cancel_reason, group_id, advance_pct) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "payment_note, received_by, checked_in_at, checked_out_at, room_numbers, cancel_reason, group_id, advance_pct, "
+            "terms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (b.id, b.property_id, b.room_type_id, b.guest_phone, b.guest_name, b.language, b.check_in.isoformat(),
              b.check_out.isoformat(), b.adults, b.children, b.rooms, b.total, b.advance, b.status,
              _iso(b.created_at), _iso(b.hold_expires_at), _iso(b.paid_at), b.payment_link_id, b.payment_link_url,
              b.razorpay_payment_id, b.notes, b.payment_method, b.payment_ref, b.amount_paid, b.payment_note,
              b.received_by, _iso(b.checked_in_at), _iso(b.checked_out_at), b.room_numbers, b.cancel_reason, b.group_id,
-             b.advance_pct))
+             b.advance_pct, json.dumps(b.terms or _terms_of_property(db, b.property_id))))
 
     def save_booking(self, b: Booking) -> Booking:
         """Update an existing booking (status, payment ids, notes...). A paid booking with no rooms yet gets the
@@ -725,16 +790,17 @@ class ResortRepo:
 
     def photo_infos(self) -> dict[str, dict[str, Any]]:
         """Every photo's info: ref (the stable photo id) -> {name: the uploaded file's name, sha: checksum of the file
-        bytes, common: a resort photo (courtyard, beach ...) rather than a room's}."""
-        return {r["ref"]: {"name": r["name"], "sha": r["sha"], "common": bool(r["common"])}
+        bytes, common: a resort photo (courtyard, beach ...) rather than a room's, caption: the owner's caption}."""
+        return {r["ref"]: {"name": r["name"], "sha": r["sha"], "common": bool(r["common"]), "caption": r["caption"]}
                 for r in self._all("SELECT * FROM photo_info")}
 
     def save_photo_info(self, ref: str, *, name: str | None = None, sha: str | None = None,
-                        common: bool | None = None) -> None:
+                        common: bool | None = None, caption: str | None = None) -> None:
         """Only the fields given change."""
         with self._lock:
             self._db.execute("INSERT OR IGNORE INTO photo_info(ref) VALUES(?)", (ref,))
-            for col, value in (("name", name), ("sha", sha), ("common", None if common is None else int(common))):
+            for col, value in (("name", name), ("sha", sha), ("caption", caption),
+                               ("common", None if common is None else int(common))):
                 if value is not None:
                     self._db.execute(f"UPDATE photo_info SET {col}=? WHERE ref=?", (value, ref))
 

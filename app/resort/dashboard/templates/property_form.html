@@ -8,6 +8,7 @@
   {% if not is_new %}<div class="actions"><a class="btn" href="{{ BASE }}/properties">Back</a>
     <a class="btn primary" href="{{ BASE }}/properties/{{ p.id }}/rooms/new">{{ icon('plus') }} Add room type</a></div>{% endif %}
 </div>
+{% for g in (gaps or []) %}<div class="callout">{{ g }}</div>{% endfor %}
 {% if not is_new %}
 <section class="bd-strip"><div class="bd-cells pp-cells">
   <div><small>Town</small><b>{{ (p.city or '—').split(',')[0] }}</b></div>
@@ -29,7 +30,7 @@
   </tbody></table></div>
   {% else %}{{ empty("No room types yet.") }}{% endif %}
 </section>
-{{ photo_gallery(p.photo_urls, BASE ~ "/properties/" ~ p.id ~ "/photos", csrf, "", "Photos", "") }}
+{{ photo_gallery(p.photo_urls, BASE ~ "/properties/" ~ p.id ~ "/photos", csrf, "", "Photos", "", "photos", None, captions) }}
 {# Owner answers (FAQ, 2026-11-27): the bot sends the answer text word for word (WhatsApp *bold* / _italic_ kept) #}
 <section class="card" id="answers">
   <div class="card-head"><h3>Owner answers</h3></div>
@@ -65,6 +66,7 @@
   {{ field("Place name guests use", "place", p.place, "text", "e.g. Kanthalloor, Munnar", attrs='maxlength="60"') }}
   {{ field("Address", "address", p.address) }}{{ field("Map link", "map_url", p.map_url, "url") }}
   {{ field("Check-in time", "checkin_time", p.checkin_time, "time") }}{{ field("Check-out time", "checkout_time", p.checkout_time, "time") }}
+  {{ field("Adults are persons above (years)", "adult_min_age", p.adult_min_age if p.adult_min_age is not none else '', "number", "The owner's age rule. Children are not asked or counted.", attrs='min="1" max="120" required') }}
 </div>
 <label class="field"><span>Description</span>
   <textarea name="description" rows="5" maxlength="900" data-count="desc-count" placeholder="Describe the stay in a few warm sentences: the setting, the views, who it suits (families, couples, groups) and what makes it special.">{{ p.description }}</textarea>
@@ -88,9 +90,9 @@
 {% if not is_new and p.pricing == 'per_person' %}<p><a class="btn primary" href="{{ BASE }}/properties/{{ p.id }}/packages">Manage packages, rates, stock, BBQ and photos</a> <a class="btn" href="{{ BASE }}/properties/{{ p.id }}/package-bookings">Package bookings and stock</a></p>{% endif %}</section>
 
 <section class="card" id="payment"><h3>Payment and cancellation</h3><div class="cols">
-  {{ field("Package advance to pay online (%)", "advance_pct", p.advance_pct, "number", "Kanthalloor package bookings only. Room types set their own advance under Rooms and rates.", attrs='min="1" max="100"') }}
+  {{ field("Package advance to pay online (%)", "advance_pct", p.advance_pct if p.advance_pct is not none else '', "number", "Kanthalloor package bookings only. Room types set their own advance under Rooms and rates.", attrs='min="1" max="100"') }}
   {{ field("Package payment link time (minutes)", "package_link_minutes", p.package_link_minutes if p.package_link_minutes is not none else '', "number", "Package holds and links end after this many minutes. Empty = package payment links are refused.", attrs='min="1" max="60"') }}
-  {{ field("GST (%)", "gst_pct", p.gst_pct, "number", "Prices already include it. It is split into CGST and SGST on the invoice.", attrs='min="0" max="40"') }}
+  {{ field("GST (%)", "gst_pct", p.gst_pct if p.gst_pct is not none else '', "number", "Prices already include it. It is split into CGST and SGST on the invoice.", attrs='min="0" max="40"') }}
   {{ field("GSTIN", "gstin", p.gstin, "text", "Shown on invoices", attrs='maxlength="20"') }}
   {{ field("Extra bed (per bed per night, ₹)", "extra_bed_rate", p.extra_bed_rate, "number", "0 = no extra beds", attrs='min="0"') }}
   {{ field("Invoice prefix", "invoice_prefix", p.invoice_prefix, "text", "e.g. PZR gives PZR-2026-AB12CD", attrs='maxlength="8"') }}

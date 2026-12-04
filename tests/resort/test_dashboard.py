@@ -11,7 +11,8 @@ from app.resort.dashboard import integrations, router
 from app.resort.dashboard.deps import BASE, get_repo, now_utc
 from app.resort.dashboard.routes import today_ist
 from app.resort.db import hash_password
-from app.resort.models import Booking, DashboardUser, Property, RoomType
+from app.resort.models import Booking, DashboardUser
+from owner_settings import Property, RoomType
 
 PHONE = "+919847012345"
 ANNOUNCED: list[str] = []
@@ -84,15 +85,17 @@ def test_create_property_and_room_type(env):
     client, token = login(app)
     resp = client.post(f"{BASE}/properties/new", data={
         "csrf": token, "name": "Sea View Staycation", "city": "Varkala", "advance_pct": "50", "gst_pct": "0", "active": "on",
+        "checkin_time": "14:00", "checkout_time": "11:00", "invoice_prefix": "SVS", "adult_min_age": "6",
         "staff_numbers": "9847012345"})
     assert resp.status_code == 200
     prop = next(p for p in repo.list_properties() if p.name == "Sea View Staycation")
     assert prop.staff_numbers == [PHONE] and prop.photo_urls == []  # photos come from the upload gallery
     client.post(f"{BASE}/properties/{prop.id}/rooms/new", data={
         "csrf": token, "name": "Villa", "units": "3", "max_adults": "4", "max_children": "2", "max_occupancy": "6",
-        "base_rate": "9000", "weekend_rate": "11000", "active": "on"})
+        "base_rate": "9000", "weekend_rate": "11000", "advance_pct": "40", "active": "on",
+        "adults_per_room_default": "2", "priority": "1"})
     rt = repo.list_room_types(prop.id)[0]
-    assert (rt.name, rt.units, rt.base_rate, rt.weekend_rate) == ("Villa", 3, 9000, 11000)
+    assert (rt.name, rt.units, rt.base_rate, rt.weekend_rate, rt.advance_pct) == ("Villa", 3, 9000, 11000, 40)
 
 
 def test_manager_sees_only_own_property(env):
@@ -312,7 +315,7 @@ def test_room_priority_list_allocates_the_highest_free_room_on_payment(env):
     client, token = login(app)
     client.post(f"{BASE}/properties/{p1.id}/rooms/{rt1.id}", data={
         "csrf": token, "name": rt1.name, "units": "9", "max_adults": "2", "max_children": "1", "max_occupancy": "3",
-        "base_rate": "4000", "priority": "2", "room_list": "105\n101\n101\n", "active": "on"})
+        "base_rate": "4000", "advance_pct": "40", "adults_per_room_default": "2", "priority": "2", "room_list": "105\n101\n101\n", "active": "on"})
     saved = repo.get_room_type(rt1.id)
     assert saved.room_list == ["105", "101"] and saved.units == 2 and saved.priority == 2  # the count follows the list
     page = client.get(f"{BASE}/properties/{p1.id}/rooms/{rt1.id}").text

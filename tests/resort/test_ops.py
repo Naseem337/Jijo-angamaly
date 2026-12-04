@@ -14,7 +14,8 @@ from app.resort.dashboard import integrations, router
 from app.resort.dashboard.deps import BASE, get_repo, now_utc
 from app.resort.dashboard.routes import today_ist
 from app.resort.db import hash_password
-from app.resort.models import Booking, Charge, DashboardUser, IdProof, Property, Refund, RoomType
+from app.resort.models import Booking, Charge, DashboardUser, IdProof, Refund
+from owner_settings import Property, RoomType
 from app.resort.paying import apply_payment
 
 PHONE = "+919847012345"
@@ -342,7 +343,7 @@ def test_stay_page_and_nav(env):
 def test_property_form_saves_gst_prefix_and_policy(env):
     repo, app, (p1, _, _, _) = env
     client, token = login(app)
-    post(client, token, f"/properties/{p1.id}", name="Pozhiyoram Resort", gst_pct="12", advance_pct="50", gstin="32aaaaa0000a1z5",
+    post(client, token, f"/properties/{p1.id}", name="Pozhiyoram Resort", gst_pct="12", advance_pct="50", gstin="32aaaaa0000a1z5", checkin_time="14:00", checkout_time="11:00", adult_min_age="6",
          invoice_prefix="pz-r!", cp_days_1="14", cp_pct_1="100", cp_days_2="2", cp_pct_2="25", cp_days_3="", cp_pct_3="", active="on")
     saved = repo.get_property(p1.id)
     assert saved.gstin == "32AAAAA0000A1Z5" and saved.invoice_prefix == "PZR"

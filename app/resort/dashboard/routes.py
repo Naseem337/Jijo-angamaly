@@ -50,6 +50,14 @@ def _int(form: dict[str, str], key: str, default: int = 0, lo: int = 0, hi: int 
         return default
 
 
+def _need_int(f: dict[str, str], key: str, low: int, high: int, label: str, back: str) -> int:
+    """A setting the owner must enter: blank or out of range refuses the save (no silent default)."""
+    raw = str(f.get(key, "")).strip()
+    if not (raw.isdigit() and low <= int(raw) <= high):
+        raise redirect(toast_url(back, f"!{label} must be a whole number from {low} to {high}"))
+    return int(raw)
+
+
 def _lines(text: str) -> list[str]:
     return [p.strip() for chunk in text.replace(",", "\n").splitlines() if (p := chunk.strip())]
 
@@ -407,7 +415,11 @@ def booking_detail(booking_id: str, request: Request, auth: Auth = Depends(requi
     if b.status in ("expired", "cancelled", "failed"):
         timeline.append((None, f"Marked {b.status}" + (f": {b.cancel_reason}" if b.cancel_reason else "")))
     pct, amount = refunds.suggested_refund(prop, b, today_ist(), refund_list)
+    # the times this booking was made with (its snapshot); a booking stored before snapshots shows the property's times
+    shown_in = b.terms.get("checkin_time", prop.checkin_time if prop else "") if b.terms else (prop.checkin_time if prop else "")
+    shown_out = b.terms.get("checkout_time", prop.checkout_time if prop else "") if b.terms else (prop.checkout_time if prop else "")
     return page(request, "booking_detail.html", auth, nav="bookings", b=b, prop=prop, rt=rt, timeline=timeline,
+                shown_in=shown_in, shown_out=shown_out,
                 guest=repo.get_guest(b.guest_phone), pay_history=history(b), desk_methods=DESK_METHODS,
                 source=_source(b), f=f, charges=repo.list_charges(b.id), refund_list=refund_list, proofs=proofs,
                 id_state=stay.id_summary(proofs), id_types=stay.ID_TYPES, warnings=stay.check_in_warnings(b, f, proofs),
@@ -1032,12 +1044,36 @@ def property_new(request: Request, auth: Auth = Depends(require_owner)):
     return page(request, "property_form.html", auth, nav="properties", p=Property(""), rooms=[], is_new=True)
 
 
+def _settings_gaps(p: Property) -> list[str]:
+    """Owner settings that are missing. Shown as a warning; the affected operation is blocked or made clear, never guessed."""
+    out = []
+    if p.adult_min_age is None:
+        out.append("The adult age limit is not saved: packages cannot be priced or booked until it is.")
+    if p.gst_pct is None:
+        out.append("GST (%) is not saved: no price or payment link can be made until it is.")
+    if not p.invoice_prefix:
+        out.append("The invoice prefix is not saved: invoices cannot be issued until it is.")
+    if p.advance_pct is None:
+        out.append("The property advance % is not saved (room types and packages have their own).")
+    if not p.cancel_policy:
+        out.append("No cancellation tiers are saved: refunds on cancelled bookings get no suggestion. Add tiers below.")
+    if not p.checkin_time or not p.checkout_time:
+        out.append("Check-in or check-out time is not saved.")
+    return out
+
+
 @router.get("/properties/{property_id}")
 def property_edit(property_id: str, request: Request, auth: Auth = Depends(require_user)):
     repo = get_repo()
     p = _prop(repo, auth, property_id)
     return page(request, "property_form.html", auth, nav="properties", p=p,
-                rooms=repo.list_room_types(property_id, False), is_new=False)
+                rooms=repo.list_room_types(property_id, False), is_new=False, captions=_captions(repo),
+                gaps=_settings_gaps(p))
+
+
+def _captions(repo) -> dict[str, str]:
+    """photo ref -> the owner's caption (only the photos that have one)."""
+    return {ref: i["caption"] for ref, i in repo.photo_infos().items() if i.get("caption")}
 
 
 async def _photo_form(request: Request, auth: Auth):
@@ -1064,14 +1100,39 @@ async def _apply_photos(request: Request, auth: Auth, photos: list[str]) -> tupl
         on = form.get("common") == "on"
         repo.save_photo_info(ref, common=on)
         return photos, "Marked as a common photo" if on else "No longer a common photo"
+    if action == "caption" and ref in photos:  # owner's caption for one photo (shown under it; blank clears it)
+        repo.save_photo_info(ref, caption=str(form.get("caption", "")).strip()[:200])
+        return photos, "Caption saved"
+    if action == "replace" and ref in photos:  # a new image in the same place: caption and common flag are kept
+        files = [f for f in form.getlist("photos") if hasattr(f, "read")]
+        if not files:
+            return photos, "!Choose the replacement photo"
+        try:
+            new = ph.save_photo(await files[0].read())
+        except ph.PhotoError as exc:
+            return photos, "!" + str(exc)
+        old_info = repo.photo_infos().get(ref, {})
+        repo.save_photo_info(new, name=pd.clean_name(getattr(files[0], "filename", "") or ""), sha=pd.sha_of_file(new),
+                             caption=old_info.get("caption", ""), common=bool(old_info.get("common")))
+        photos = [new if x == ref else x for x in photos]
+        _drop_file(repo, ref)  # the old file goes only when no other list still uses it (the saved lists still hold it)
+        return photos, "Photo replaced"
+    if action == "move" and ref in photos:  # up / down in the gallery; the first photo is the cover
+        step = -1 if str(form.get("step", "")) == "up" else 1
+        i, j = photos.index(ref), photos.index(ref) + step
+        if 0 <= j < len(photos):
+            photos = list(photos)
+            photos[i], photos[j] = photos[j], photos[i]
+        return photos, "Photo order saved"
     files = [f for f in form.getlist("photos") if hasattr(f, "read")]
+    caption = str(form.get("caption", "")).strip()[:200]
     added, problem, warn = 0, "", []
     for upload in files:  # no limit (client, 2026-11-19): every photo the owner uploads is kept and sent
         try:
             data = await upload.read()
             new = ph.save_photo(data)
             name = pd.clean_name(getattr(upload, "filename", "") or "")
-            repo.save_photo_info(new, name=name, sha=pd.sha_of_file(new))
+            repo.save_photo_info(new, name=name, sha=pd.sha_of_file(new), caption=caption)
             info = pd.infos(repo)
             mine = pd.keys(new, info) - {"id:" + new}
             for pl in pd.places(repo):  # the upload is not in any list yet: every hit is another copy
@@ -1144,6 +1205,12 @@ def media(name: str):
     return FileResponse(path, media_type=ph.mime_of(path), headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
+def _hhmm(value: str) -> bool:
+    """A 24-hour clock time such as 14:00 (a format check only, never a value)."""
+    parts = value.split(":")
+    return len(parts) == 2 and all(x.isdigit() and len(x) == 2 for x in parts) and int(parts[0]) < 24 and int(parts[1]) < 60
+
+
 @router.post("/properties/{property_id}")
 async def property_save(property_id: str, request: Request, auth: Auth = Depends(require_user)):
     f = await form_of(request, auth)
@@ -1164,7 +1231,11 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     p.extra_bed_rate = _int(f, "extra_bed_rate", 0, 0, 100000)
     p.map_url, p.description, p.policies = f.get("map_url", "").strip(), f.get("description", "").strip(), \
         f.get("policies", "").strip()
-    p.checkin_time, p.checkout_time = f.get("checkin_time", "14:00") or "14:00", f.get("checkout_time", "11:00") or "11:00"
+    # Both times are the owner's own: blank or not HH:MM refuses the save (no silent default time).
+    checkin_raw, checkout_raw = str(f.get("checkin_time", "")).strip(), str(f.get("checkout_time", "")).strip()
+    if not (_hhmm(checkin_raw) and _hhmm(checkout_raw)):
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Check-in and check-out times are required (HH:MM)"))
+    p.checkin_time, p.checkout_time = checkin_raw, checkout_raw
     # Both numbers are entered explicitly: blank or out of range refuses the whole save (never a silent 0 or old value).
     advance_raw, gst_raw = str(f.get("advance_pct", "")).strip(), str(f.get("gst_pct", "")).strip()
     if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
@@ -1185,10 +1256,14 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     p.early_checkin_time = f.get("early_checkin_time", "").strip()[:5]
     p.early_checkin_rate = _int(f, "early_checkin_rate", 0, 0, 100000)
     p.gstin = f.get("gstin", "").strip().upper()[:20]
-    p.invoice_prefix = "".join(ch for ch in f.get("invoice_prefix", "INV").upper() if ch.isalnum())[:8] or "INV"
+    p.invoice_prefix = "".join(ch for ch in str(f.get("invoice_prefix", "")).upper() if ch.isalnum())[:8]
+    if not p.invoice_prefix:  # invoice numbers need the owner's prefix (no silent INV)
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Invoice prefix is required (letters or digits)"))
+    p.adult_min_age = _need_int(f, "adult_min_age", 1, 120, "Adults are persons above (years)",
+                                f"{BASE}/properties/{property_id}")
     rows = [{"days_before": _int(f, f"cp_days_{i}", 0, 0, 365), "retention_pct": _int(f, f"cp_pct_{i}", 0, 0, 100)}
             for i in (1, 2, 3, 4, 5) if f.get(f"cp_days_{i}", "").strip() and f.get(f"cp_pct_{i}", "").strip()]
-    if rows:
+    if any(k.startswith("cp_days_") for k in f):  # the tier fields were submitted: blank rows clear the tiers
         p.cancel_policy = sorted(rows, key=lambda r: -r["days_before"])
     p.active = f.get("active") == "on"
     p.pricing = PER_PERSON if f.get("pricing") == PER_PERSON else "room"  # packages (Kanthalloor) or rooms
@@ -1211,12 +1286,13 @@ def packages_page(property_id: str, request: Request, auth: Auth = Depends(requi
         ci = date.today() + timedelta(days=30)
         try:
             q = packages.quote(doc, p, pkg, chosen, max(1, min(adults, 20)), 0)
-            body = packages.summary_text(pkg, chosen, q, ci, ci + timedelta(days=pkg["nights"]))
+            body = packages.summary_text(pkg, chosen, q, ci, ci + timedelta(days=pkg["nights"]), p.adult_min_age)
         except packages.PackageError as exc:
             body = f"Not bookable yet: {exc}. The team is told when a guest asks."
         preview = {"text": "\n\n".join([packages.package_text(pkg), packages.stay_text(chosen), body]),
                    "photos": packages.photo_refs_of(pkg) + packages.photo_refs_of(chosen)}
-    return page(request, "kanth_packages.html", auth, nav="properties", p=p, doc=doc,
+    kinds = sorted({s["kind"] for s in doc["stays"] if s.get("kind")})  # suggestions = the types already saved, nothing fixed
+    return page(request, "kanth_packages.html", auth, nav="properties", p=p, doc=doc, kinds=kinds,
                 problems=packages.problems_of(doc), preview=preview, pick_nights=nights, pick_stay=stay, adults=adults)
 
 
@@ -1270,16 +1346,21 @@ async def package_booking_cancel(property_id: str, booking_id: str, request: Req
 @router.post("/properties/{property_id}/packages/action")
 async def packages_action(property_id: str, request: Request, auth: Auth = Depends(require_user)):
     from app.resort import photos as ph
+    from app.resort.db import PackagesConflict
     form = await _photo_form(request, auth)  # CSRF checked; works for the photo upload (multipart) too
     repo = get_repo()
     p = _prop(repo, auth, property_id)
     base = f"{BASE}/properties/{p.id}/packages"
     action = str(form.get("action", ""))
+    loaded = str(form.get("base_version", "")).strip()  # the version this page was loaded with (hidden field)
+    conflict = "!Someone saved the packages after you opened this page, so nothing was changed. Reload the page to see the latest saved data, then make your change again."
+    if loaded != str(p.packages_version):
+        raise redirect(toast_url(base, conflict))
     doc = packages.doc_of(p)
     before = packages.all_refs(doc)
     ref = ""
     upload = form.get("file")
-    if getattr(upload, "filename", "") and action in ("photo_add", "field_save"):
+    if getattr(upload, "filename", "") and action in ("photo_add", "photo_replace", "field_save"):
         try:
             ref = ph.save_photo(await upload.read())
         except ph.PhotoError as exc:
@@ -1296,8 +1377,12 @@ async def packages_action(property_id: str, request: Request, auth: Auth = Depen
         if ref:
             ph.delete_photo(ref)
         raise redirect(toast_url(base, "!Not saved, the package is not complete: " + "; ".join(blocked)))
-    p.packages = doc
-    repo.save_property(p)
+    try:
+        repo.save_package_doc(p.id, doc, int(loaded))  # one transaction: saved only if nobody saved in between
+    except PackagesConflict:
+        if ref:
+            ph.delete_photo(ref)
+        raise redirect(toast_url(base, conflict))
     for gone in before - packages.all_refs(doc):  # a removed photo's file goes too
         ph.delete_photo(gone)
     anchor = "".join(ch for ch in str(form.get("anchor", "")) if ch.isalnum() or ch in "-_")
@@ -1369,7 +1454,7 @@ def room_edit(property_id: str, room_id: str, request: Request, auth: Auth = Dep
     return page(request, "room_form.html", auth, nav="properties", prop=prop,
                 rt=rt or RoomType(prop.id, ""), is_new=rt is None,
                 rules=repo.list_rate_rules(rt.id) if rt else [],
-                common={r for r, i in info.items() if i.get("common")})
+                common={r for r, i in info.items() if i.get("common")}, captions=_captions(repo))
 
 
 @router.post("/properties/{property_id}/rooms/{room_id}")
@@ -1383,9 +1468,16 @@ async def room_save(property_id: str, room_id: str, request: Request, auth: Auth
     if not name:
         raise redirect(toast_url(f"{BASE}/properties/{property_id}/rooms/{room_id}", "!Name is required"))
     rt.name = name
-    rt.units, rt.max_adults = _int(f, "units", 1, 1, 500), _int(f, "max_adults", 2, 1, 20)
-    rt.max_children, rt.max_occupancy = _int(f, "max_children", 1, 0, 20), _int(f, "max_occupancy", 3, 1, 40)
-    rt.base_rate = _int(f, "base_rate", 0)
+    back = f"{BASE}/properties/{property_id}/rooms/{room_id}"
+    # Every capacity, count, priority and rate is the owner's: blank or out of range refuses the save (no default)
+    rt.units = _need_int(f, "units", 1, 500, "Number of rooms", back)
+    rt.max_adults = _need_int(f, "max_adults", 1, 20, "Max adults per room", back)
+    rt.adults_per_room_default = _need_int(f, "adults_per_room_default", 1, 20, "Adults per room (default)", back)
+    if rt.adults_per_room_default > rt.max_adults:
+        raise redirect(toast_url(back, "!Adults per room (default) cannot be more than Max adults per room"))
+    rt.max_children = _need_int(f, "max_children", 0, 20, "Max children per room", back)
+    rt.max_occupancy = _need_int(f, "max_occupancy", 1, 40, "Max guests per room (total)", back)
+    rt.base_rate = _need_int(f, "base_rate", 1, 100_000_000, "Base rate", back)
     advance_raw = str(f.get("advance_pct", "")).strip()  # per room type; blank or out of range refuses the save
     if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
         raise redirect(toast_url(f"{BASE}/properties/{property_id}/rooms/{room_id}",
@@ -1393,7 +1485,7 @@ async def room_save(property_id: str, room_id: str, request: Request, auth: Auth
     rt.advance_pct = int(advance_raw)
     rt.weekend_rate = _int(f, "weekend_rate") if f.get("weekend_rate", "").strip() else None
     rt.description, rt.amenities = f.get("description", "").strip(), f.get("amenities", "").strip()
-    rt.priority = _int(f, "priority", 1, 1, 99)
+    rt.priority = _need_int(f, "priority", 1, 99, "Priority", back)
     rt.room_list = av.split_rooms(f.get("room_list", ""))[:200]
     if rt.room_list:  # the listed rooms are the rooms: the count always matches them
         rt.units = len(rt.room_list)

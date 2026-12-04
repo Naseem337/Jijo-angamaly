@@ -15,7 +15,9 @@ import secrets
 from datetime import date
 from typing import Any
 
-NIGHTS = (1, 2)
+# Technical bound on the number of nights a package can cover (a validation limit, not a business rule). The owner
+# chooses the durations they sell in the dashboard; each duration can be used by one package at a time.
+MAX_NIGHTS = 30
 FIELD_TYPES = ("text", "number", "price", "image", "document")
 MAX_SEND_PHOTOS = 3  # per package or stay, per message
 
@@ -103,12 +105,14 @@ def _move_by_ref(photos: list[dict[str, str]], ref: str, step: int) -> None:
 
 def _new_package(name: str, nights: int) -> dict[str, Any]:
     return {"id": new_id("PK"), "name": name, "nights": nights, "description": "", "rates": {}, "enabled": False,
-            "food": "", "inclusions": [], "exclusions": [], "conditions": [], "itinerary": [], "photos": []}
+            "advance_pct": None, "food": "", "inclusions": [], "exclusions": [], "conditions": [], "itinerary": [],
+            "photos": []}
 
 
 def _new_stay(name: str) -> dict[str, Any]:
-    return {"id": new_id("ST"), "name": name, "description": "", "enabled": False, "units": None,
-            "min_adults": None, "max_adults": None, "inclusions": [], "conditions": [], "photos": []}
+    return {"id": new_id("ST"), "name": name, "kind": "", "description": "", "enabled": False, "units": None,
+            "min_adults": None, "max_adults": None, "max_children": None, "amenities": [], "inclusions": [],
+            "conditions": [], "photos": []}
 
 
 def _new_section(title: str) -> dict[str, Any]:
@@ -126,9 +130,7 @@ def apply(doc: dict[str, Any], action: str, form: Any, ref: str = "") -> str:
         name = _text(form, "name", 80)
         if not name:
             raise ValueError("A package needs a name.")
-        nights = _required(form, "nights", 1, 2)
-        if nights not in NIGHTS:
-            raise ValueError("A package is 1 night or 2 nights.")
+        nights = _required(form, "nights", 1, MAX_NIGHTS)
         packages.append(_new_package(name, nights))
         return "Package added. It stays off until it is complete and switched on."
     if action == "pkg_save":
@@ -141,8 +143,10 @@ def apply(doc: dict[str, Any], action: str, form: Any, ref: str = "") -> str:
             rate = _opt(form, f"rate_{stay['id']}", 0, 10_000_000)
             if rate:
                 rates[stay["id"]] = rate
-        pkg.update(name=name, nights=_required(form, "nights", 1, 2), description=_text(form, "description", 2000),
-                   rates=rates, food=_text(form, "food", 1000), inclusions=_lines(form, "inclusions"),
+        # The package's own advance % (no fallback to the property's): blank = not set, which blocks its payment links
+        pkg.update(name=name, nights=_required(form, "nights", 1, MAX_NIGHTS), description=_text(form, "description", 2000),
+                   rates=rates, advance_pct=_opt(form, "advance_pct", 1, 100),
+                   food=_text(form, "food", 1000), inclusions=_lines(form, "inclusions"),
                    exclusions=_lines(form, "exclusions"), conditions=_lines(form, "conditions"),
                    enabled=str(form.get("enabled")) == "on")
         return "Package saved."
@@ -204,7 +208,9 @@ def apply(doc: dict[str, Any], action: str, form: Any, ref: str = "") -> str:
         lo, hi = _opt(form, "min_adults", 1, 100), _opt(form, "max_adults", 1, 100)
         if lo is not None and hi is not None and hi < lo:
             raise ValueError("Maximum adults per unit cannot be less than the minimum.")
-        stay.update(name=name, description=_text(form, "description", 2000), units=units, min_adults=lo, max_adults=hi,
+        kind = _text(form, "kind", 40)  # the owner's own wording (A-Frame, Tent, Cottage, ... any name): never a fixed list
+        stay.update(name=name, kind=kind, description=_text(form, "description", 2000), units=units, min_adults=lo,
+                    max_adults=hi, max_children=_opt(form, "max_children", 0, 100), amenities=_lines(form, "amenities"),
                     inclusions=_lines(form, "inclusions"), conditions=_lines(form, "conditions"),
                     enabled=str(form.get("enabled")) == "on")
         return "Stay type saved."
@@ -221,7 +227,7 @@ def apply(doc: dict[str, Any], action: str, form: Any, ref: str = "") -> str:
             raise ValueError("Enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
         doc["bbq"] = {"rate_per_kg": rate, "max_kg": limit}
         return "BBQ settings saved."
-    if action in ("photo_add", "photo_save", "photo_delete", "photo_move"):
+    if action in ("photo_add", "photo_save", "photo_delete", "photo_move", "photo_replace"):
         owner = _find(packages if _text(form, "target") == "pkg" else stays, _text(form, "id"))
         photos = _photo_list(owner)
         if action == "photo_add":
@@ -232,6 +238,12 @@ def apply(doc: dict[str, Any], action: str, form: Any, ref: str = "") -> str:
         photo_ref = _text(form, "ref")
         if photo_ref not in [p["ref"] for p in photos]:
             raise ValueError("That photo no longer exists. Reload the page and try again.")
+        if action == "photo_replace":  # new image, same place in the order and the same caption
+            if not ref:
+                raise ValueError("Choose the replacement photo.")
+            slot = next(p for p in photos if p["ref"] == photo_ref)
+            slot["ref"] = ref
+            return "Photo replaced."
         if action == "photo_save":
             next(p for p in photos if p["ref"] == photo_ref)["caption"] = _text(form, "caption", 200)
             return "Caption saved."
@@ -324,12 +336,16 @@ def problems_of(doc: dict[str, Any]) -> list[tuple[str, str]]:
                 out.append((stay["id"], problem))
             if not stay["description"]:
                 out.append((stay["id"], f"stay '{stay['name']}': the description is missing"))
+            if not stay.get("kind"):
+                out.append((stay["id"], f"stay '{stay['name']}': choose its accommodation type"))
     for pkg in doc["packages"]:
         if not pkg["enabled"]:
             continue
         label = f"package '{pkg['name']}'"
-        if pkg["nights"] not in NIGHTS:
-            out.append((pkg["id"], f"{label}: it must be 1 or 2 nights"))
+        if not _pct_ok(pkg.get("advance_pct")):
+            out.append((pkg["id"], f"{label}: the advance percentage (1 to 100) is not set"))
+        if not (isinstance(pkg["nights"], int) and 1 <= pkg["nights"] <= MAX_NIGHTS):
+            out.append((pkg["id"], f"{label}: the number of nights must be from 1 to {MAX_NIGHTS}"))
         elif pkg["nights"] in seen:
             out.append((pkg["id"], f"{label}: '{seen[pkg['nights']]}' already has {pkg['nights']} night(s)"))
         else:
@@ -346,6 +362,10 @@ def problems_of(doc: dict[str, Any]) -> list[tuple[str, str]]:
 
 def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _pct_ok(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 100
 
 
 # ----------------------------------------------------------------------------- lookup
@@ -411,7 +431,10 @@ def bbq_offer(doc: dict[str, Any]) -> tuple[int, int] | None:
 
 
 def quote(doc: dict[str, Any], prop: Any, pkg: dict[str, Any], stay: dict[str, Any], adults: int, bbq_kg: int = 0) -> dict[str, Any]:
-    """The whole price, from the saved configuration. Raises PackageError when anything needed is missing or out of range."""
+    """The whole price, from the saved configuration. Raises PackageError when anything needed is missing or out of range.
+    The advance % is the PACKAGE's own; the property's advance is never used for packages."""
+    if prop.adult_min_age is None:  # the owner's adult age rule decides who is an adult: never guessed
+        raise PackageError("the adult age limit is not set in the dashboard (Properties > edit > adults are persons above)")
     rate = rate_for(pkg, stay)
     units, lo, hi = capacity(stay)
     allocate(adults, units, lo, hi)  # the group must fit the stock at all (the real check is made when holding)
@@ -427,9 +450,9 @@ def quote(doc: dict[str, Any], prop: Any, pkg: dict[str, Any], stay: dict[str, A
             raise PackageError(f"BBQ is limited to {limit} kg")
         bbq_amount = bbq_kg * bbq_rate
     total = subtotal + bbq_amount
-    if not (getattr(prop, "advance_pct_set", False) and isinstance(prop.advance_pct, int) and 1 <= prop.advance_pct <= 100):
-        raise PackageError("the advance percentage has not been saved for this property in the dashboard")
-    pct = prop.advance_pct
+    if not _pct_ok(pkg.get("advance_pct")):
+        raise PackageError(f"the advance percentage for {pkg['name']} has not been saved in the dashboard")
+    pct = pkg["advance_pct"]
     advance = round(total * pct / 100)
     return {"rate_pp": rate, "adults": adults, "subtotal": subtotal, "bbq_kg": bbq_kg, "bbq_rate": bbq_rate,
             "bbq_amount": bbq_amount, "total": total, "advance_pct": pct, "advance": advance, "balance": total - advance}
@@ -465,18 +488,20 @@ def package_text(pkg: dict[str, Any]) -> str:
 
 def stay_text(stay: dict[str, Any]) -> str:
     lines = [f"*{stay['name']}*", "", stay["description"]]
+    _block(lines, "Amenities", stay.get("amenities") or [])
     _block(lines, "Included", stay["inclusions"])
     _block(lines, "Conditions", stay["conditions"])
     return "\n".join(lines)
 
 
-def summary_text(pkg: dict[str, Any], stay: dict[str, Any], q: dict[str, Any], check_in: date, check_out: date) -> str:
+def summary_text(pkg: dict[str, Any], stay: dict[str, Any], q: dict[str, Any], check_in: date, check_out: date,
+                 adult_age: int) -> str:
     """The enquiry summary. Every amount comes from quote(); the AI never adds one."""
     lines = [
         "Following are the details of your enquiry,", "",
         f"Check in - {check_in:%d %b %Y}", f"Check out - {check_out:%d %b %Y}",
         f"Duration - {_days(pkg['nights'])}",
-        f"{q['adults']} Adult{'s' if q['adults'] != 1 else ''} (above 6 years)",
+        f"{q['adults']} Adult{'s' if q['adults'] != 1 else ''} (above {adult_age} years)",
         f"Package - {pkg['name']}", f"Stay - {stay['name']}",
         f"Per person - {q['rate_pp']:,}", f"Package total - {q['subtotal']:,} ({q['adults']} x {q['rate_pp']:,})",
     ]
