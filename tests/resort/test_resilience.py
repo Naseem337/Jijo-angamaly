@@ -14,7 +14,8 @@ from test_bot import (GUEST, STAFF, InboundMessage, _ids, hold, reply, say, to_s
 
 from app.providers.llm import LLMError, LLMResponse, MockLLM, ToolCall
 from app.resort import flow
-from app.resort.models import Booking, Property
+from app.resort.models import Booking
+from owner_settings import Property
 from app.resort.payments import PaymentError
 from app.whatsapp.client import WhatsAppError
 

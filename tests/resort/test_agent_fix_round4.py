@@ -17,7 +17,7 @@ from test_bot import GUEST, world  # noqa: F401  (world is a fixture)
 from app.resort.agent.prompt import SYSTEM
 from app.resort.agent.state import Enquiry
 from app.resort.agent.tools import RECENT_PAST_DAYS, build_check_in
-from app.resort.models import RoomType
+from owner_settings import RoomType
 
 PHOTO_RULE = "Never refuse, never ask for dates first."
 

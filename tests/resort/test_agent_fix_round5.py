@@ -14,7 +14,7 @@ from app.resort.agent import guard
 from app.resort.agent.prompt import SYSTEM
 from app.resort.agent.tools import TOOL_SCHEMAS
 from app.resort.i18n import t
-from app.resort.models import RoomType
+from owner_settings import RoomType
 
 NAMES = ["pozhiyoram", "alleppey", "kanthalloor", "munnar"]
 

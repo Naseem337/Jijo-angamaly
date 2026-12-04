@@ -22,8 +22,10 @@
 <form method="post" action="{{ BASE }}/properties/{{ prop.id }}/rooms/{{ 'new' if is_new else rt.id }}" class="form">{{ csrf_field(csrf) }}
 <section class="card"><h3>Room type</h3><div class="cols">
   {{ field("Name", "name", rt.name, required=True, hint="e.g. Deluxe Cottage") }}{{ field("Number of rooms", "units", rt.units, "number", attrs='min="1"') }}
-  {{ field("Max adults per room", "max_adults", rt.max_adults, "number", attrs='min="1"') }}{{ field("Max children per room", "max_children", rt.max_children, "number", attrs='min="0"') }}
-  {{ field("Max guests per room (total)", "max_occupancy", rt.max_occupancy, "number", attrs='min="1"') }}
+  {{ field("Max adults per room", "max_adults", rt.max_adults if rt.max_adults is not none else '', "number", attrs='min="1" required') }}
+  {{ field("Adults per room (default)", "adults_per_room_default", rt.adults_per_room_default if rt.adults_per_room_default is not none else '', "number", "How many adults go in each room by default. The guest may ask for fewer rooms, up to Max adults per room.", attrs='min="1" required') }}
+  {{ field("Max children per room", "max_children", rt.max_children if rt.max_children is not none else '', "number", attrs='min="0" required') }}
+  {{ field("Max guests per room (total)", "max_occupancy", rt.max_occupancy if rt.max_occupancy is not none else '', "number", attrs='min="1" required') }}
   {{ field("Priority", "priority", rt.priority, "number", "1 = offered first", attrs='min="1" max="99"') }}
 </div></section>
 <section class="card"><h3>Room numbers, in priority order</h3>
@@ -45,10 +47,24 @@
 <div class="savebar"><a class="btn ghost" href="{{ BASE }}/properties/{{ prop.id }}">Back</a><button class="btn primary">Save</button></div>
 </form>
 {% if not is_new %}
-{{ photo_gallery(rt.photo_urls, BASE ~ "/properties/" ~ prop.id ~ "/rooms/" ~ rt.id ~ "/photos", csrf, "Upload once: the bot sends these for every room of this type, once per chat, right after the room's name.", "Photos for all rooms of this type", '', 'photos', common) }}
+<section class="card" id="preview"><h3>Preview: the saved room details</h3>
+<p class="muted">Built from the fields above, as they are saved. The bot sends the room's photos separately.</p>
+<pre style="white-space:pre-wrap">{{ rt.name }}
+Up to {{ rt.max_occupancy }} guests ({{ rt.max_adults }} adult{{ 's' if rt.max_adults != 1 }}, {{ rt.max_children }} child{{ 'ren' if rt.max_children != 1 }} per room)
+{{ rt.base_rate|rupees }} per night{% if rt.weekend_rate %} (Fri and Sat {{ rt.weekend_rate|rupees }}){% endif %}
+{% if rt.description %}
+{{ rt.description }}
+{% endif %}{% if rt.amenities %}
+Amenities: {{ rt.amenities }}
+{% endif %}</pre>
+{% if rt.photo_urls %}<div class="photos">{% for ref in rt.photo_urls[:3] %}<img src="{{ ref }}" alt="" style="max-width:200px">{% endfor %}</div>{% endif %}
+</section>
+{% endif %}
+{% if not is_new %}
+{{ photo_gallery(rt.photo_urls, BASE ~ "/properties/" ~ prop.id ~ "/rooms/" ~ rt.id ~ "/photos", csrf, "Upload once: the bot sends these for every room of this type, once per chat, right after the room's name.", "Photos for all rooms of this type", '', 'photos', common, captions) }}
 {% if not rt.room_list %}<section class="card"><h3>Photos for one room only</h3><p class="muted">Add the room numbers above to give a room its own extra photos.</p></section>{% endif %}
 {% for num in rt.room_list %}
-{{ photo_gallery(rt.number_photos.get(num, []), BASE ~ "/properties/" ~ prop.id ~ "/rooms/" ~ rt.id ~ "/numbers/" ~ num|urlq ~ "/photos", csrf, "Optional: extra photos only room " ~ num ~ " has. Sent after the shared photos when the guest gets this room.", "Photos for room " ~ num ~ " only", "", "room-" ~ num, common) }}
+{{ photo_gallery(rt.number_photos.get(num, []), BASE ~ "/properties/" ~ prop.id ~ "/rooms/" ~ rt.id ~ "/numbers/" ~ num|urlq ~ "/photos", csrf, "Optional: extra photos only room " ~ num ~ " has. Sent after the shared photos when the guest gets this room.", "Photos for room " ~ num ~ " only", "", "room-" ~ num, common, captions) }}
 {% endfor %}
 <section class="card" id="seasons"><h3>Season prices</h3>
   <table class="list"><thead><tr><th>From</th><th>To</th><th>Label</th><th class="r">Rate</th><th></th></tr></thead><tbody>

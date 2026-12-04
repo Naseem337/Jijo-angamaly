@@ -104,7 +104,7 @@ TOOL_SCHEMAS = [
                                                          "'A-Frame' or 'Tent' as the resort lists them"},
             "bbq_kg": {"type": "integer", "description": "per-person resorts only: BBQ kilos ONLY if the guest asked for BBQ; "
                                                        "never guess it"},
-            "adults": {"type": "integer", "description": "adults above 6 years. Others coming WITH the guest: count the "
+            "adults": {"type": "integer", "description": "adults above the property's age limit (see the property facts). Others coming WITH the guest: count the "
                        "guest too ('2 people with me', 'me and 2 friends', 'എന്റെ കൂടെ 2 പേര്', 'मेरे साथ 2 लोग', "
                        "'ennoda 2 per' → 3). 'We are 4', '4 per', '4 people' → 4. Truly unclear → leave it out and "
                        "ask 'Including you, how many adults?'"},
@@ -895,7 +895,8 @@ class AgentTools:
             group = int(rec["adults"]) if same else adults
             if free_n and group > most:
                 rooms_take = wanted if 0 < wanted <= free_n else free_n
-                adults = min(group, most if rooms_take == free_n else rooms_take * av.MAX_ADULTS_PER_ROOM, most)
+                adults = min(group, most if rooms_take == free_n
+                             else rooms_take * av.largest_room_cap(self.bot.repo.list_room_types(prop.id)), most)
                 wanted = rooms_take
                 if not same:  # accepted without the group message this enquiry: remembered so the team alert works
                     rec = {"key": f"{prop.id}|{ci.isoformat()}|{co.isoformat()}|{group}", "prop": prop.id,
@@ -1075,7 +1076,8 @@ class AgentTools:
             enq.extra_beds = 0
             return done(False, {"problem": "extra beds are not offered at this resort"},
                         "Give the owner's numbers with talk_to_owner; never promise one.")
-        threes = av.rooms_with_three(adults, quoted) if prop.extra_bed_rate else 0
+        threes = av.rooms_above_default(adults, quoted, av.lowest_default(self.bot.repo.list_room_types(prop.id))) \
+            if prop.extra_bed_rate else 0
         capped = 0  # the answer was more than the rooms that hold 3 adults: capped, and the guest is told the maximum
         if threes and beds > threes:
             beds, capped = threes, threes
@@ -1256,7 +1258,7 @@ class AgentTools:
         if cur.stay_type != stay["id"]:
             self._send_stay(stay)
         if changed:
-            self.out.text("pkg_summary", packages.summary_text(pkg, stay, q, ci, co))
+            self.out.text("pkg_summary", packages.summary_text(pkg, stay, q, ci, co, prop.adult_min_age))
         if pb is not None:  # the package booking made for these details: its payment state drives next_step
             enq.package_booking_id = pb["id"]
             enq.booking_id, enq.link_open = pb["id"], pb["status"] == "hold"
@@ -1707,7 +1709,10 @@ class AgentTools:
         if not free_n:
             return [], {}
         target = min(adults, most)
-        for n in range(max(1, -(-target // av.MAX_ADULTS_PER_ROOM)), free_n + 1):
+        cap = av.largest_room_cap(self.bot.repo.list_room_types(prop.id))
+        if not cap:  # no room type has its capacity saved: nothing can be planned (never a guessed size)
+            return [], {}
+        for n in range(max(1, -(-target // cap)), free_n + 1):
             parts, _ = self._plan(prop, {**bk, "adults": target, "rooms": n}, n)
             if parts:
                 rooms = sum(p["rooms"] for p in parts)

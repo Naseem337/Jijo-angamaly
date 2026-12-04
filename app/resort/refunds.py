@@ -26,14 +26,18 @@ def refundable(b: Booking, refunds: list[Refund]) -> int:
     return max(b.paid_amount - sum(r.amount for r in refunds), 0)
 
 
-def suggested_refund(prop: Property | None, b: Booking, today: date, refunds: list[Refund] | None = None) -> tuple[int, int]:
+def suggested_refund(prop: Property | None, b: Booking, today: date,
+                     refunds: list[Refund] | None = None) -> tuple[int, int] | tuple[None, None]:
     """(percent of the paid amount, rupees) the cancellation policy gives back, from the days left before check-in.
     A row is either a retention charge on the TOTAL booking amount (the owner's policy, 2026-11-18:
-    {"days_before": 7, "retention_pct": 10}) or, in older data, a refund % of what was paid."""
+    {"days_before": 7, "retention_pct": 10}) or, in older data, a refund % of what was paid.
+    (None, None) = no cancellation tiers are saved for this booking: no suggestion is made (never a guessed 0%)."""
+    if not policy_rows(prop, b):
+        return None, None
     left = refundable(b, refunds or [])
     row = policy_row(prop, b, today)
     if row is None:
-        return 0, 0
+        return 0, 0  # the policy is saved, but no tier applies today (e.g. after check-in): nothing is given back
     if "retention_pct" in row:
         kept = round(b.total * max(0, min(100, int(row["retention_pct"]))) / 100)
         amount = max(0, min(b.paid_amount - kept, left))
@@ -42,12 +46,20 @@ def suggested_refund(prop: Property | None, b: Booking, today: date, refunds: li
     return pct, min(round(b.paid_amount * pct / 100), left)
 
 
+def policy_rows(prop: Property | None, b: Booking) -> list[dict]:
+    """The cancellation tiers that apply to THIS booking: the copy saved when it was booked (b.terms), or for bookings
+    stored before terms were recorded, the property's current tiers. Longest notice first."""
+    if "cancel_policy" in (b.terms or {}):
+        source = b.terms["cancel_policy"] or []
+    else:
+        source = prop.cancel_policy if prop else []
+    return sorted((r for r in source if isinstance(r, dict)), key=lambda r: -int(r.get("days_before", 0)))
+
+
 def policy_row(prop: Property | None, b: Booking, today: date) -> dict | None:
     """The cancellation-policy row that applies today: the first whose days_before <= days left before check-in."""
     days_left = (b.check_in - today).days
-    rows = sorted((r for r in (prop.cancel_policy if prop else []) if isinstance(r, dict)),
-                  key=lambda r: -int(r.get("days_before", 0)))
-    return next((r for r in rows if days_left >= int(r.get("days_before", 0))), None)
+    return next((r for r in policy_rows(prop, b) if days_left >= int(r.get("days_before", 0))), None)
 
 
 def cancellation_terms(prop: Property | None, b: Booking, today: date) -> dict:

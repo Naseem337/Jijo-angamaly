@@ -15,7 +15,8 @@ from app.resort.agent.state import Enquiry
 from app.resort.agent.tools import AgentTools
 from app.resort.db import SoldOut
 from app.resort.i18n import t
-from app.resort.models import Booking, ChatMessage, RoomType
+from app.resort.models import Booking, ChatMessage
+from owner_settings import RoomType
 from app.resort.payments import PaymentError
 
 STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}

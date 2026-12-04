@@ -25,7 +25,8 @@ from app.resort.agent.prompt import SYSTEM
 from app.resort.agent.state import Enquiry
 from app.resort.agent.tools import TOOL_SCHEMAS, AgentTools, build_check_in, build_check_out
 from app.resort.i18n import t
-from app.resort.models import ChatMessage, RoomType
+from app.resort.models import ChatMessage
+from owner_settings import RoomType
 
 ROOT = Path(__file__).resolve().parents[2]
 TODAY = date(2026, 11, 25)

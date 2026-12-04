@@ -1,16 +1,17 @@
 {% extends "base.html" %}
 {% from "macros.html" import csrf_field %}
 {% macro act(label, action, extra={}, cls="btn") -%}
-<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="{{ action }}">{% for k, v in extra.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button class="{{ cls }}" type="submit">{{ label }}</button></form>
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="{{ action }}">{% for k, v in extra.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button class="{{ cls }}" type="submit">{{ label }}</button></form>
 {%- endmacro %}
 {% macro photos_of(item, target) -%}
 <div class="photos">{% for ph in item.photos %}
   <div class="photo"><img src="{{ ph.ref }}" alt="" style="max-width:160px">
-    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="photo_save"><input type="hidden" name="target" value="{{ target }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="hidden" name="ref" value="{{ ph.ref }}"><input name="caption" value="{{ ph.caption }}" placeholder="Caption"><button class="btn" type="submit">Save caption</button></form>
+    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="photo_save"><input type="hidden" name="target" value="{{ target }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="hidden" name="ref" value="{{ ph.ref }}"><input name="caption" value="{{ ph.caption }}" placeholder="Caption"><button class="btn" type="submit">Save caption</button></form>
     {{ act("Up", "photo_move", {"target": target, "id": item.id, "ref": ph.ref, "step": -1}) }}{{ act("Down", "photo_move", {"target": target, "id": item.id, "ref": ph.ref, "step": 1}) }}{{ act("Remove", "photo_delete", {"target": target, "id": item.id, "ref": ph.ref}, "btn danger") }}
+    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" enctype="multipart/form-data" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="photo_replace"><input type="hidden" name="target" value="{{ target }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="hidden" name="ref" value="{{ ph.ref }}"><input type="file" name="file" accept="image/jpeg,image/png" required><button class="btn" type="submit">Replace image (keeps caption and place)</button></form>
   </div>{% else %}<p><small>No photos yet.</small></p>{% endfor %}
 </div>
-<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" enctype="multipart/form-data">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="photo_add"><input type="hidden" name="target" value="{{ target }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="file" name="file" accept="image/jpeg,image/png" required><input name="caption" placeholder="Caption"><button class="btn primary" type="submit">Upload photo</button></form>
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" enctype="multipart/form-data">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="photo_add"><input type="hidden" name="target" value="{{ target }}"><input type="hidden" name="id" value="{{ item.id }}"><input type="file" name="file" accept="image/jpeg,image/png" required><input name="caption" placeholder="Caption"><button class="btn primary" type="submit">Upload photo</button></form>
 {%- endmacro %}
 
 {% block title %}Packages · {{ p.name }} · Resort Desk{% endblock %}
@@ -18,16 +19,14 @@
 <div class="bd-title"><h1>Packages · {{ p.name }}</h1></div>
 <p><a class="btn" href="{{ BASE }}/properties/{{ p.id }}">Back to property</a></p>
 
-{% if not p.advance_pct_set %}
-<div class="card"><h3>Advance not saved</h3><p>Package bookings are refused until the advance percentage is saved on the property form.</p></div>
-{% endif %}
+<p><small>Each package has its own advance percentage (in its form below). A package with no advance set is not bookable: no payment link is made for it.</small></p>
 {% if problems %}
 <div class="card"><h3>Not ready to publish</h3><p>An enabled item is kept as it was until it is complete:</p><ul>{% for item_id, msg in problems %}<li>{{ msg }}</li>{% endfor %}</ul></div>
 {% endif %}
 
 <section class="card" id="preview"><h3>Preview: what the guest receives</h3>
 <form method="get" action="{{ BASE }}/properties/{{ p.id }}/packages#preview" class="inline">
-  <label>Nights <select name="nights">{% for n in (1, 2) %}<option value="{{ n }}" {{ 'selected' if pick_nights == n }}>{{ n }} night(s)</option>{% endfor %}</select></label>
+  <label>Nights <input type="number" name="nights" min="1" max="30" value="{{ pick_nights }}"></label>
   <label>Stay <select name="stay">{% for s in doc.stays if s.enabled %}<option value="{{ s.id }}" {{ 'selected' if pick_stay == s.id }}>{{ s.name }}</option>{% endfor %}</select></label>
   <label>Adults <input type="number" name="adults" min="1" max="20" value="{{ adults }}"></label>
   <button class="btn" type="submit">Preview</button>
@@ -38,15 +37,16 @@
 </section>
 
 <section class="card" id="packages"><h3>Packages</h3>
-<p><small>Priced per person. A package covers 1 night / 2 days or 2 nights / 3 days. The guest is shown the package for their nights.</small></p>
+<p><small>Priced per person. Each package covers the number of nights you set (nights + 1 days). The guest is shown the package for their nights.</small></p>
 {% for pkg in doc.packages %}
 <details class="card" id="{{ pkg.id }}" open>
   <summary><b>{{ pkg.name }}</b> · {{ pkg.nights }} night(s) / {{ pkg.nights + 1 }} days · rates set for {{ pkg.rates|length }} stay(s) · {{ 'ON' if pkg.enabled else 'off' }}</summary>
-  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="form">{{ csrf_field(csrf) }}
+  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="form">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}">
     <input type="hidden" name="action" value="pkg_save"><input type="hidden" name="id" value="{{ pkg.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}">
     <label>Name <input name="name" value="{{ pkg.name }}" required></label>
-    <label>Nights <select name="nights">{% for n in (1, 2) %}<option value="{{ n }}" {{ 'selected' if pkg.nights == n }}>{{ n }}</option>{% endfor %}</select></label>
+    <label>Nights <input type="number" name="nights" min="1" max="30" required value="{{ pkg.nights }}"></label>
     {% for st in doc.stays %}<label>Per person with {{ st.name }} (₹, all in; blank = not sold with it) <input type="number" name="rate_{{ st.id }}" min="1" value="{{ pkg.rates.get(st.id, '') }}"></label>{% else %}<p><small>Add the stay types below first, then set the rate for each.</small></p>{% endfor %}
+    <label>Advance to pay online (%) <input type="number" name="advance_pct" min="1" max="100" required value="{{ pkg.advance_pct if pkg.advance_pct is not none else '' }}" placeholder="Required, 1 to 100"></label>
     <label>Description <textarea name="description" rows="3">{{ pkg.description }}</textarea></label>
     <label>Food (included in the package) <textarea name="food" rows="2">{{ pkg.food }}</textarea></label>
     <label>Included (one per line) <textarea name="inclusions" rows="3">{{ pkg.inclusions|join("\n") }}</textarea></label>
@@ -60,38 +60,43 @@
   <h4>Itinerary</h4>
   {% for day in pkg.itinerary %}
   <div class="card">
-    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="day_save"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="title" value="{{ day.title }}" required><button class="btn" type="submit">Save day</button></form>
+    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="day_save"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="title" value="{{ day.title }}" required><button class="btn" type="submit">Save day</button></form>
     {{ act("Up", "day_move", {"pkg": pkg.id, "day": day.id, "step": -1}) }}{{ act("Down", "day_move", {"pkg": pkg.id, "day": day.id, "step": 1}) }}{{ act("Delete day", "day_delete", {"pkg": pkg.id, "day": day.id}, "btn danger") }}
     <ul>{% for item in day['items'] %}
-      <li><form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="item_save"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="item" value="{{ item.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="name" value="{{ item.name }}" required><input name="description" value="{{ item.description }}" placeholder="Description"><button class="btn" type="submit">Save</button></form>
+      <li><form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="item_save"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="item" value="{{ item.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="name" value="{{ item.name }}" required><input name="description" value="{{ item.description }}" placeholder="Description"><button class="btn" type="submit">Save</button></form>
         {{ act("Up", "item_move", {"pkg": pkg.id, "day": day.id, "item": item.id, "step": -1}) }}{{ act("Down", "item_move", {"pkg": pkg.id, "day": day.id, "item": item.id, "step": 1}) }}{{ act("Remove", "item_delete", {"pkg": pkg.id, "day": day.id, "item": item.id}, "btn danger") }}</li>
     {% else %}<li><small>No activities yet.</small></li>{% endfor %}</ul>
-    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="item_add"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="name" placeholder="Activity" required><input name="description" placeholder="Description"><button class="btn" type="submit">Add activity</button></form>
+    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="item_add"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="name" placeholder="Activity" required><input name="description" placeholder="Description"><button class="btn" type="submit">Add activity</button></form>
   </div>
   {% else %}<p><small>No days yet.</small></p>{% endfor %}
-  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="day_add"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="title" placeholder="Day title, e.g. Arrival and forest walk"><button class="btn" type="submit">Add day</button></form>
+  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="day_add"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="title" placeholder="Day title, e.g. Arrival and forest walk"><button class="btn" type="submit">Add day</button></form>
 
   <h4>Photos</h4>
   {{ photos_of(pkg, "pkg") }}
 </details>
 {% else %}<p><small>No packages yet.</small></p>{% endfor %}
 <h4>New package</h4>
-<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="pkg_add"><input name="name" placeholder="Name, e.g. Nature Escape" required>
-  <select name="nights"><option value="1">1 night / 2 days</option><option value="2">2 nights / 3 days</option></select><button class="btn primary" type="submit">Add package</button></form>
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="pkg_add"><input name="name" placeholder="Name, e.g. Nature Escape" required>
+  <label>Nights <input type="number" name="nights" min="1" max="30" required placeholder="e.g. 2"></label><button class="btn primary" type="submit">Add package</button></form>
 </section>
 
 <section class="card" id="stays"><h3>Stay types</h3>
+<datalist id="kind-options">{% for k in kinds %}<option value="{{ k }}"></option>{% endfor %}</datalist>
 <p><small>A-Frame or Tent. The price per person is added to the package price. 0 = no extra charge.</small></p>
 {% for s in doc.stays %}
 <details class="card" id="{{ s.id }}" open>
   <summary><b>{{ s.name }}</b> · {{ s.units if s.units is not none else 'units not set' }} unit(s) · adults {{ s.min_adults if s.min_adults is not none else '?' }} to {{ s.max_adults if s.max_adults is not none else '?' }} per unit · {{ 'ON' if s.enabled else 'off' }}</summary>
-  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="form">{{ csrf_field(csrf) }}
+  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="form">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}">
     <input type="hidden" name="action" value="stay_save"><input type="hidden" name="id" value="{{ s.id }}"><input type="hidden" name="anchor" value="{{ s.id }}">
     <label>Name <input name="name" value="{{ s.name }}" required></label>
+    <label>Accommodation type <input name="kind" list="kind-options" maxlength="40" required value="{{ s.kind }}" placeholder="Your own wording, e.g. A-Frame, Tent, Cottage"></label>
     <label>Units in stock <input type="number" name="units" min="0" value="{{ s.units if s.units is not none else '' }}"></label>
     <label>Minimum adults per unit <input type="number" name="min_adults" min="1" value="{{ s.min_adults if s.min_adults is not none else '' }}"></label>
     <label>Maximum adults per unit <input type="number" name="max_adults" min="1" value="{{ s.max_adults if s.max_adults is not none else '' }}"></label>
+    <label>Maximum children per unit (optional) <input type="number" name="max_children" min="0" value="{{ s.max_children if s.max_children is not none else '' }}"></label>
     <label>Description <textarea name="description" rows="3">{{ s.description }}</textarea></label>
+    <label>Amenities and facilities (one per line) <textarea name="amenities" rows="2">{{ s.amenities|join("
+") }}</textarea></label>
     <label>Included (one per line) <textarea name="inclusions" rows="2">{{ s.inclusions|join("\n") }}</textarea></label>
     <label>Conditions (one per line) <textarea name="conditions" rows="2">{{ s.conditions|join("\n") }}</textarea></label>
     <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if s.enabled }}> Offered to guests</label>
@@ -103,19 +108,19 @@
 </details>
 {% else %}<p><small>No stay types yet.</small></p>{% endfor %}
 <h4>New stay type</h4>
-<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="stay_add"><input name="name" placeholder="Name, e.g. A-Frame" required><button class="btn primary" type="submit">Add stay type</button></form>
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="stay_add"><input name="name" placeholder="Name, e.g. A-Frame" required><button class="btn primary" type="submit">Add stay type</button></form>
 </section>
 
 <section class="card" id="bbq"><h3>BBQ (optional)</h3>
 <p><small>Never added automatically: the guest asks for it, and the kilos they give are priced here. Blank = BBQ is not offered.</small></p>
-<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="form">{{ csrf_field(csrf) }}
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="form">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}">
   <input type="hidden" name="action" value="bbq_save"><input type="hidden" name="anchor" value="bbq">
   <label>Rate per kg (₹) <input type="number" name="rate_per_kg" min="1" value="{{ doc.bbq.get('rate_per_kg', '') or '' }}"></label>
   <label>Most kg a booking can take <input type="number" name="max_kg" min="1" value="{{ doc.bbq.get('max_kg', '') or '' }}"></label>
   <button class="btn primary" type="submit">Save BBQ settings</button>
 </form>
 <p>{% if doc.bbq.get('rate_per_kg') and doc.bbq.get('max_kg') %}<b>BBQ is on</b>: {{ doc.bbq.rate_per_kg }}/kg, up to {{ doc.bbq.max_kg }} kg.{% else %}<b>BBQ is off</b> until a rate and a quantity limit are saved.{% endif %}</p>
-<p><small>The advance is the property's own setting (Property form).</small></p>
+<p><small>The advance is set on each package (its form above). Payment links for a package are refused until it is set.</small></p>
 </section>
 
 <section class="card" id="sections"><h3>Custom sections</h3>
@@ -123,11 +128,11 @@
 {% for sec in doc.sections %}
 <details class="card" id="{{ sec.id }}" open>
   <summary><b>{{ sec.title }}</b> · {{ 'ON' if sec.enabled else 'off' }}</summary>
-  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="sec_save"><input type="hidden" name="id" value="{{ sec.id }}"><input type="hidden" name="anchor" value="{{ sec.id }}"><input name="title" value="{{ sec.title }}" required><label class="check"><input type="checkbox" name="enabled" {{ 'checked' if sec.enabled }}> On</label><button class="btn" type="submit">Save section</button></form>
+  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="sec_save"><input type="hidden" name="id" value="{{ sec.id }}"><input type="hidden" name="anchor" value="{{ sec.id }}"><input name="title" value="{{ sec.title }}" required><label class="check"><input type="checkbox" name="enabled" {{ 'checked' if sec.enabled }}> On</label><button class="btn" type="submit">Save section</button></form>
   {{ act("Up", "sec_move", {"id": sec.id, "step": -1}) }}{{ act("Down", "sec_move", {"id": sec.id, "step": 1}) }}{{ act("Delete section", "sec_delete", {"id": sec.id}, "btn danger") }}
   {% for f in sec.fields %}
   <div class="card">
-    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" enctype="multipart/form-data" class="form">{{ csrf_field(csrf) }}
+    <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" enctype="multipart/form-data" class="form">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}">
       <input type="hidden" name="action" value="field_save"><input type="hidden" name="sec" value="{{ sec.id }}"><input type="hidden" name="field" value="{{ f.id }}"><input type="hidden" name="anchor" value="{{ sec.id }}">
       <label>Label <input name="label" value="{{ f.label }}" required></label>
       <label>Type <select name="type">{% for kind in ("text", "number", "price", "image", "document") %}<option value="{{ kind }}" {{ 'selected' if f.type == kind }}>{{ kind }}</option>{% endfor %}</select></label>
@@ -141,10 +146,10 @@
     {{ act("Up", "field_move", {"sec": sec.id, "field": f.id, "step": -1}) }}{{ act("Down", "field_move", {"sec": sec.id, "field": f.id, "step": 1}) }}{{ act("Delete field", "field_delete", {"sec": sec.id, "field": f.id}, "btn danger") }}
   </div>
   {% else %}<p><small>No fields yet.</small></p>{% endfor %}
-  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="field_add"><input type="hidden" name="sec" value="{{ sec.id }}"><input type="hidden" name="anchor" value="{{ sec.id }}"><input name="label" placeholder="Field label" required><select name="type"><option value="text">text</option><option value="number">number</option><option value="price">price</option><option value="image">image</option><option value="document">document link</option></select><button class="btn" type="submit">Add field</button></form>
+  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="field_add"><input type="hidden" name="sec" value="{{ sec.id }}"><input type="hidden" name="anchor" value="{{ sec.id }}"><input name="label" placeholder="Field label" required><select name="type"><option value="text">text</option><option value="number">number</option><option value="price">price</option><option value="image">image</option><option value="document">document link</option></select><button class="btn" type="submit">Add field</button></form>
 </details>
 {% else %}<p><small>No custom sections yet.</small></p>{% endfor %}
 <h4>New section</h4>
-<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="action" value="sec_add"><input name="title" placeholder="Section title, e.g. Things to carry" required><button class="btn primary" type="submit">Add section</button></form>
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="sec_add"><input name="title" placeholder="Section title, e.g. Things to carry" required><button class="btn primary" type="submit">Add section</button></form>
 </section>
 {% endblock %}

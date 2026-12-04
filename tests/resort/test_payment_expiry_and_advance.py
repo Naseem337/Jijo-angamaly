@@ -14,7 +14,8 @@ from app.resort import availability as av
 from app.resort import package_booking
 from app.resort.availability import AdvanceNotConfigured
 from app.resort.db import LeaseLost, ResortRepo
-from app.resort.models import Booking, RoomType
+from app.resort.models import Booking
+from owner_settings import RoomType
 from razorpay_fake import FakeRazorpay
 from test_bot import GUEST, world  # noqa: F401  (fixture)
 from test_kanthalloor_packages import CI, CO, book, prop, setup

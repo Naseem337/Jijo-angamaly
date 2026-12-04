@@ -3506,7 +3506,8 @@ class ChatMixin:
                 and wanted < least:
             # 8 persons in 2 rooms: at most 3 per room (2 + 1 extra bed), so the guest is told and the check goes on
             # with the fewest rooms that work, extra beds included. Never a dead end (live chat 2026-11-20).
-            ctx.after.append(t("min_rooms", st.get("lang", "en"), persons=adults + children, rooms=least))
+            per_room = av.largest_room_cap(self.repo.list_room_types(prop.id))  # the owner's saved maximum, never a fixed 3
+            ctx.after.append(t("min_rooms", st.get("lang", "en"), persons=adults + children, rooms=least, per_room=per_room))
             wanted = least
             bk["rooms"] = least
         if (pref := st.get("room_pref")) and (prt := self.repo.get_room_type(pref)) and prt.property_id == prop.id:
@@ -3528,7 +3529,7 @@ class ChatMixin:
             parts = []
             beds_left = 0  # extra beds are never automatic (owner, 2026-11-24)
             for rt, n in mix:
-                beds = min(beds_left, n * max(0, rt.max_occupancy - av.base_per_room(rt)))
+                beds = min(beds_left, n * av.extra_bed_slots(rt))
                 beds_left -= beds
                 q = av.quote(prop, rt, self.repo.list_rate_rules(rt.id), ci, co, n, beds)
                 parts.append({"room_type_id": rt.id, "rooms": n, "beds": beds, "total": q.total,
@@ -3606,8 +3607,9 @@ class ChatMixin:
               and fewer < quoted):
             # owner, 2026-11-20: before the photos say how many rooms are needed, or that 3 can share one room
             # with an extra bed at the extra-bed rate; 'one room' from the guest then re-checks with extra beds
+            rts = self.repo.list_room_types(prop.id)
             rooms_line = t("rooms_note", lang, persons=adults + children, rooms=quoted, fewer=fewer,
-                           rate=f"{prop.extra_bed_rate:,}")
+                           rate=f"{prop.extra_bed_rate:,}", base=av.lowest_default(rts), per_room=av.largest_room_cap(rts))
         else:  # the number of rooms is always said after a room check (owner, 2026-11-21)
             rooms_line = t("rooms_plain", lang, persons=adults + children, rooms=quoted)
         st["rooms_line"] = rooms_line
@@ -3664,7 +3666,8 @@ class ChatMixin:
         """After the rooms are found: the name and mobile ask, or, only when a room will hold 3 adults (and extra beds are
         offered), the extra-bed question first, once for this layout (owner, 2026-11-24)."""
         shape = f"{adults}|{rooms}"
-        if prop.extra_bed_rate and av.rooms_with_three(adults, rooms) and st.get("bed_ans") != shape \
+        if prop.extra_bed_rate and av.rooms_above_default(
+                adults, rooms, av.lowest_default(self.repo.list_room_types(prop.id))) and st.get("bed_ans") != shape \
                 and st.get("bed_ask") != shape:
             st["bed_ask"] = shape
             return t("ask_extra_bed", lang)
@@ -3686,7 +3689,8 @@ class ChatMixin:
                 if any(av.plan_rooms(rt, adults, children, f, n) for rt, f in free) or av.mixed_rooms(
                         free, adults, children, n):
                     st["suggest_rooms"] = n
-                    return t("beds_offer", lang, persons=adults + children, rooms=n)
+                    return t("beds_offer", lang, persons=adults + children, rooms=n,
+                             per_room=av.largest_room_cap(self.repo.list_room_types(prop.id)))
         # a group bigger than every free room together (no fixed guest limit, owner 2026-11-20): say what IS free
         now = self.clock.now()
         free = [(rt, self.repo.free_rooms(rt, ci, co, now, bk.get("own", "")))
@@ -4099,9 +4103,12 @@ class ChatMixin:
                                       p.get("beds", 0)).total != p["total"]:
                 bk.pop("chosen", None)
                 return {"error": "the price changed; call check_availability again"}
+            if not av.usable_capacity(rt):  # the owner's capacity for this room type is not saved: nothing is booked
+                bk.pop("chosen", None)
+                return {"error": f"the capacity of {rt.name} is not set in the dashboard; the team confirms this booking"}
             rooms_left -= p["rooms"]
             last = rooms_left == 0
-            adults = adults_left if last else min(rt.max_adults * p["rooms"], adults_left - rooms_left)
+            adults = adults_left if last else min(av.room_cap(rt) * p["rooms"], adults_left - rooms_left)
             children = children_left if last else min(rt.max_children * p["rooms"],
                                                       rt.max_occupancy * p["rooms"] - adults, children_left)
             adults_left, children_left = adults_left - adults, children_left - children

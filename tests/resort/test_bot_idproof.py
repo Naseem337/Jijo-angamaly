@@ -13,7 +13,8 @@ from app.resort import feedback
 from app.resort.config import load_resort_config
 from app.resort.db import ResortRepo
 from app.resort.flow import BookingBot
-from app.resort.models import Booking, Property, RoomType
+from app.resort.models import Booking
+from owner_settings import Property, RoomType
 from app.resort.payments import MockPayments
 from app.whatsapp.client import WhatsAppError
 from app.whatsapp.parse import InboundMessage

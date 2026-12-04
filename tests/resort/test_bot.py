@@ -19,7 +19,8 @@ from app.resort.config import load_resort_config
 from app.resort.db import ResortRepo
 from app.resort.flow import BookingBot
 from app.resort.i18n import S, detect_script, t
-from app.resort.models import Booking, Property, RateRule, RoomType
+from app.resort.models import Booking, RateRule
+from owner_settings import Property, RoomType
 from app.resort.payments import MockPayments, PaymentError, parse_event, verify_webhook_signature
 from app.resort.services import ResortServices
 from app.whatsapp.client import WhatsAppClient, WhatsAppError
@@ -560,7 +561,8 @@ def test_ten_guests_never_one_room(world):
     # 2 adults per room (owner, 2026-11-24): 10 people need 5 rooms (2 Deluxe + 3 Family Suite), never 1 or 2.
     assert [(o["room_type"], o["rooms_possible"]) for o in options] == [("2 Deluxe + 3 Family Suite", [5])]
     say(w, "1 room", GUEST)  # too few rooms: the fixed line with the minimum, never the AI (owner, 2026-11-19)
-    assert "Max 3 persons per room, so 10 persons need at least 4 rooms." in w.wa.texts()
+    # the largest saved room (Family Suite, max 4 adults) sets the per-room maximum; 10 persons need 3 rooms
+    assert "Max 4 persons per room, so 10 persons need at least 3 rooms." in w.wa.texts()
     assert w.wa.texts()[-1] == "Do you need an extra bed?"  # 3 + 3 + 2 + 2: two rooms hold 3 adults, asked once
 
 

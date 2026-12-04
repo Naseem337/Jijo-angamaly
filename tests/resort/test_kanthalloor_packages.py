@@ -46,7 +46,8 @@ def setup(w, *, advance: int = 50, bbq: tuple[str, str] | None = ("900", "10")) 
         packages.apply(doc, "pkg_add", {"name": f"Package {n}N", "nights": str(n)})
         pkg = doc["packages"][-1]
         form = {"id": pkg["id"], "name": pkg["name"], "nights": str(n), "description": "Hills", "food": "Breakfast",
-                "enabled": "on", **{f"rate_{st['id']}": rates[n][st["name"]] for st in doc["stays"]}}
+                "enabled": "on", "advance_pct": str(advance),  # the package's own advance (test value)
+                **{f"rate_{st['id']}": rates[n][st["name"]] for st in doc["stays"]}}
         packages.apply(doc, "pkg_save", form)
         packages.apply(doc, "day_add", {"pkg": pkg["id"], "title": "Arrival"})
         packages.apply(doc, "item_add", {"pkg": pkg["id"], "day": pkg["itinerary"][-1]["id"], "name": "Tea walk"})
@@ -79,22 +80,26 @@ def quote(w, nights: int, stay_name: str, adults: int = 2, bbq_kg: int = 0, p=No
 # ----------------------------------------------------------------------------- 1-2: the advance setting
 
 def test_the_advance_must_be_saved_and_then_every_new_booking_uses_the_saved_percentage(world):
+    """Package-level advance (2026-12): each package carries its own %, and the property's advance is never used."""
     w = world
     setup(w, advance=50)
-    q = quote(w, 2, "Tent")  # 2 nights, 2 adults x 3,400 = 6,800
+    q = quote(w, 2, "Tent")  # 2 nights, 2 adults x 3,400 = 6,800, package 2N's own 50 %
     assert (q["total"], q["advance"], q["balance"]) == (6800, 3400, 3400)
-    unsaved = replace(prop(w), advance_pct_set=False)  # never saved in the dashboard: no implicit default is used
+    doc = packages.doc_of(prop(w))
+    packages.package_for(doc, 2)["advance_pct"] = None  # the owner never saved this package's advance
+    w.repo.save_property(replace(prop(w), packages=doc, advance_pct=50))  # the property HAS 50 %: still not used
     with pytest.raises(packages.PackageError):
-        quote(w, 2, "Tent", p=unsaved)
-    w.repo.save_property(replace(prop(w), advance_pct=30))  # the owner saves 30 %
+        quote(w, 2, "Tent")
+    doc = packages.doc_of(prop(w))
+    packages.package_for(doc, 2)["advance_pct"] = 30
+    w.repo.save_property(replace(prop(w), packages=doc))
     before = book(w, "Tent")
-    w.repo.save_property(replace(prop(w), advance_pct=40))  # the owner changes it again
+    doc = packages.doc_of(prop(w))
+    packages.package_for(doc, 2)["advance_pct"] = 40  # the owner changes the package's advance
+    w.repo.save_property(replace(prop(w), packages=doc))
     after = book(w, "Tent", phone="+919000000002")
     assert before["advance"] == 2040 and after["advance"] == 2720  # 30 % of 6,800, then 40 %
     assert w.repo.get_package_booking(before["id"])["advance"] == 2040  # the existing booking keeps its snapshot
-
-
-# ----------------------------------------------------------------------------- 3-5: BBQ off, on, and refused values
 
 def test_bbq_is_off_without_a_saved_limit_and_never_charged(world):
     w = world

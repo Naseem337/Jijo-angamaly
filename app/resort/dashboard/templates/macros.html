@@ -46,12 +46,13 @@
 </svg>
 {%- endmacro %}
 
-{% macro photo_gallery(photos, action, csrf, hint='', title='Photos', badge='', anchor='photos', common=None) -%}
+{% macro photo_gallery(photos, action, csrf, hint='', title='Photos', badge='', anchor='photos', common=None, captions=None) -%}
 <section class="card" id="{{ anchor }}">
   <div class="card-head"><h3>{{ icon('image') }} {{ title }}{% if badge %} <span class="pill paid">{{ badge }}</span>{% endif %}</h3>
-    {# one click: pick photos and they upload at once (owner, 2026-11-18) #}
+    {# one click: pick photos and they upload at once (owner, 2026-11-18); the caption (optional) is applied to them #}
     <form method="post" action="{{ action }}" enctype="multipart/form-data" class="uploader-mini">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="upload">
+      <input name="caption" maxlength="200" placeholder="Caption (optional)" aria-label="Caption for the new photos">
       <label class="btn primary">{{ icon('plus') }} <span data-label>Add photos</span>
         <input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/heic" multiple required data-autosubmit></label>
     </form></div>
@@ -59,10 +60,14 @@
   {% if not photos %}<p class="muted">No photos yet.</p>{% endif %}
   {% if photos %}<div class="gallery">
   {% for ref in photos %}<figure class="ph{{ ' cover' if loop.first }}">
-    <a href="{{ ref }}" target="_blank" rel="noopener"><img src="{{ ref }}" alt="Photo {{ loop.index }}" loading="lazy"></a>
+    <a href="{{ ref }}" target="_blank" rel="noopener"><img src="{{ ref }}" alt="{{ (captions or {}).get(ref, '') or 'Photo ' ~ loop.index }}" loading="lazy"></a>
     {% if loop.first %}<span class="ph-badge">{{ icon('star') }} Cover</span>{% endif %}
     <figcaption>
       {% if not loop.first %}<form method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="cover"><input type="hidden" name="ref" value="{{ ref }}"><button class="btn sm">Make cover</button></form>{% endif %}
+      {% if not loop.first %}<form method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="move"><input type="hidden" name="step" value="up"><input type="hidden" name="ref" value="{{ ref }}"><button class="btn sm">Move up</button></form>{% endif %}
+      {% if not loop.last %}<form method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="move"><input type="hidden" name="step" value="down"><input type="hidden" name="ref" value="{{ ref }}"><button class="btn sm">Move down</button></form>{% endif %}
+      <form method="post" action="{{ action }}" class="caption-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="caption"><input type="hidden" name="ref" value="{{ ref }}"><input name="caption" maxlength="200" value="{{ (captions or {}).get(ref, '') }}" placeholder="Caption" aria-label="Caption"><button class="btn sm">Save caption</button></form>
+      <form method="post" action="{{ action }}" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="replace"><input type="hidden" name="ref" value="{{ ref }}"><input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/heic" required aria-label="New image"><button class="btn sm">Replace image</button></form>
       <form method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="ref" value="{{ ref }}"><button class="btn sm danger" data-confirm="Remove this photo?">Remove</button></form>
     </figcaption>
   </figure>{% endfor %}

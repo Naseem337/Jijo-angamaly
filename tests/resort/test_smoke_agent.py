@@ -29,7 +29,8 @@ from app.resort.agent.tools import AgentTools, build_check_in, build_check_out
 from app.resort.agent.turn import split_reply
 from app.resort.config import load_resort_config
 from app.resort.i18n import t
-from app.resort.models import Booking, ChatMessage, RoomType
+from app.resort.models import Booking, ChatMessage
+from owner_settings import RoomType
 from app.whatsapp.parse import InboundMessage
 
 STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}

@@ -4,7 +4,8 @@ import pytest
 
 from app.resort.availability import quote, room_options
 from app.resort.db import ResortRepo, SoldOut
-from app.resort.models import Booking, Property, RateRule, RoomType
+from app.resort.models import Booking, RateRule
+from owner_settings import Property, RoomType
 
 NOW = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc)
 

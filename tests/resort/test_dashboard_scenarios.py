@@ -20,7 +20,8 @@ from app.resort.dashboard import routes as dash_routes
 from app.resort.dashboard.deps import BASE, COOKIE, get_repo, now_utc
 from app.resort.dashboard.routes import today_ist
 from app.resort.db import hash_password
-from app.resort.models import Booking, ChatMessage, DashboardUser, Property, RoomType
+from app.resort.models import Booking, ChatMessage, DashboardUser
+from owner_settings import Property, RoomType
 
 PHONE = "+919847012345"
 SENT: list[tuple] = []
@@ -180,7 +181,7 @@ def test_property_with_bookings_cannot_be_deleted(env):
 def test_policy_after_booking_message_and_five_retention_rows_are_saved(env):
     repo, app, (p1, _, _, _) = env
     client, token = login(app)
-    post(client, token, f"/properties/{p1.id}", name="Pozhiyoram Resort", advance_pct="50", active="on",
+    post(client, token, f"/properties/{p1.id}", name="Pozhiyoram Resort", advance_pct="50", active="on", gst_pct="0", checkin_time="14:00", checkout_time="11:00", invoice_prefix="PZR", adult_min_age="6",
          policies="*Cancellation Policy*\n7+ days: 10%", stay_info="Wifi - Pozhiyoram\nPass - x",
          cp_days_1="7", cp_pct_1="10", cp_days_2="3", cp_pct_2="25", cp_days_3="2", cp_pct_3="50",
          cp_days_4="0", cp_pct_4="100", cp_days_5="30", cp_pct_5="5")
@@ -282,7 +283,7 @@ def test_each_room_number_gets_its_own_photo_upload(env):
     repo.save_room_type(RoomType(**{**repo.get_room_type(rt1.id).__dict__, "room_list": ["108", "109"]}))
     client, token = login(app)
     page = client.get(f"{BASE}/properties/{p1.id}/rooms/{rt1.id}").text
-    assert "Room 108 photos" in page and "Room 109 photos" in page
+    assert "extra photos only room 108 has" in page and "extra photos only room 109 has" in page  # each room's own gallery
     url = f"{BASE}/properties/{p1.id}/rooms/{rt1.id}/numbers/108/photos"
     files = [("photos", (f"{i}.png", _png(), "image/png")) for i in range(3)]
     r = client.post(url, data={"csrf": token, "action": "upload"}, files=files, follow_redirects=False)
