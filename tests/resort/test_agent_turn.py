@@ -19,7 +19,7 @@ from app.resort.agent.turn import HISTORY, MAX_ROUNDS, history, run_turn, swipe_
 from app.resort.chat import RESTART_MARK
 from app.resort.models import ChatMessage
 
-STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2}
+STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}
 ASK = "Alleppey 10 nov to 12 nov 2 persons"
 
 

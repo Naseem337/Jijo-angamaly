@@ -60,6 +60,16 @@ S: dict[str, dict[str, str]] = {
     "pay_nudge": _t(*["Please complete the advance payment to confirm your booking."] * 4),
     "sure": _t(*["Sure."] * 4),
     "say_again_short": _t(*["Sorry, could you say that again?"] * 4),  # the agent's last fallback (no 'sir')
+    # the room count is never assumed from the guest count (owner, 2026-11-28): the guest says how many rooms
+    "ask_rooms": {
+        "en": "How many rooms would you need?",
+        "ml": "എത്ര മുറികൾ വേണം?",
+        "ta": "எத்தனை அறைகள் வேண்டும்?",
+        "hi": "आपको कितने कमरे चाहिए?",
+        "mn": "Ethra rooms venam?",
+        "tn": "Evlo rooms venum?",
+        "hn": "Kitne rooms chahiye?",
+    },
     # an emergency is active (2026-11-28): safety first, never the booking step. {numbers} = the team's numbers.
     "emergency_safety": {
         "en": "Please move to a safe place away from the fire, smoke or water if you can. Call 112 (emergency) or 101 "

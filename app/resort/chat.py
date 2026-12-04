@@ -3432,6 +3432,13 @@ class ChatMixin:
         digits = display_phone(number)
         return f"{digits[:5]} {digits[5:]}" if len(digits) == 10 and digits.isdigit() else digits
 
+    def _room_category(self, prop: Property, rt: RoomType, ci: date, co: date, rooms: int) -> dict[str, Any]:
+        """One room type's part of the price breakdown: its name, rooms, the per-room rate for each night (the same
+        rate rules as the backend quote) and the room rent for those rooms (before extra beds and GST)."""
+        one = av.quote(prop, rt, self.repo.list_rate_rules(rt.id), ci, co, 1)
+        return {"name": rt.name, "rooms": rooms, "rent": one.subtotal * rooms,
+                "rates": [int(rate) for _, rate in one.per_night]}
+
     def _price(self, prop: Property, rt: RoomType, ci: date, co: date, rooms: int, beds: int,
                early: bool) -> tuple[av.Quote, int, int, int]:
         """(quote, early check-in fee, total, advance). The advance is the property's share of the full total."""
@@ -3867,7 +3874,8 @@ class ChatMixin:
 
     def _summary_text(self, prop: Property, rt: RoomType, rooms: int, beds: int, ci: date, co: date, q: av.Quote,
                       guests: int, *, name: str = "", mobile: str = "", fee: int = 0, total: int | None = None,
-                      advance: int | None = None, room_label: str = "") -> str:
+                      advance: int | None = None, room_label: str = "",
+                      categories: list[dict[str, Any]] | None = None) -> str:
         """The client's "glimpse of your enquiry" (2026-11-17), always English, one fact per line. The advance is
         shown as an amount, never as a percent."""
         total = q.total if total is None else total
@@ -3890,9 +3898,28 @@ class ChatMixin:
             lines.append(f"*{rt.name}*")
         if prop.meal_plan:
             lines.append(f"*{prop.meal_plan}*")
-        lines.append(room_cost_line(total - fee - bed_cost, q.nights))
-        if bed_cost:
-            lines.append(f"Extra Bed - {bed_cost:,}")
+        # One row per room type (rooms x per-room nightly rate x nights = rent), then extra beds, then GST as the
+        # remainder, so the rows add up to the backend total. Without a reconciling breakdown: the old single line.
+        rent = sum(c["rent"] for c in categories) if categories else 0
+        gst = total - fee - bed_cost - rent
+        if categories and gst >= 0:
+            for c in categories:
+                if len(set(c["rates"])) == 1:
+                    lines.append(f"{c['name']} - {plural(c['rooms'], 'Room')} x {c['rates'][0]:,}/Night x "
+                                 f"{plural(q.nights, 'Night')} = {c['rent']:,}")
+                else:
+                    lines.append(f"{c['name']} - {plural(c['rooms'], 'Room')}, rates vary by night = {c['rent']:,}")
+            if bed_cost:
+                lines.append(f"{plural(beds, 'Extra Bed')} x {prop.extra_bed_rate:,}/Night x "
+                             f"{plural(q.nights, 'Night')} = {bed_cost:,}")
+            if gst:
+                lines.append(f"GST - {gst:,}")
+        else:
+            if categories:
+                log.warning("price breakdown for %s does not reconcile (GST %s); showing the single room line", prop.id, gst)
+            lines.append(room_cost_line(total - fee - bed_cost, q.nights))
+            if bed_cost:
+                lines.append(f"Extra Bed - {bed_cost:,}")
         if fee:
             lines.append(f"Early Check-in Charges - {fee:,}")
         lines.append(f"Total Cost - {total:,}")
@@ -4014,7 +4041,8 @@ class ChatMixin:
                           notes="; ".join(notes))
         summary = self._summary_text(prop, rt, chosen["rooms"], chosen["extra_beds"], ci, co, q,
                                      bk["adults"] + bk["children"], name=name, mobile=mobile, fee=fee,
-                                     total=total, advance=advance)
+                                     total=total, advance=advance,
+                                     categories=[self._room_category(prop, rt, ci, co, chosen["rooms"])])
         try:
             self.repo.create_hold(booking, now, replace_own=True)
         except SoldOut:
@@ -4063,7 +4091,7 @@ class ChatMixin:
         hold = timedelta(minutes=self.config.hold_minutes)
         adults_left, children_left = bk["adults"], bk["children"]
         rooms_left = chosen["rooms"]
-        parts, types = [], []
+        parts, types, categories = [], [], []
         for p in chosen["mix"]:
             rt = self.repo.get_room_type(p["room_type_id"])
             if rt is None or av.quote(prop, rt, self.repo.list_rate_rules(rt.id), ci, co, p["rooms"],
@@ -4081,6 +4109,7 @@ class ChatMixin:
                                  notes=f"Mobile: {display_phone(mobile)}" + (
                                      f"; Extra beds: {p['beds']}" if p.get("beds") else "")))
             types.append((rt, p["rooms"]))
+            categories.append(self._room_category(prop, rt, ci, co, p["rooms"]))
         label = self._mix_label(types)
         try:
             self.repo.create_holds(parts, now, replace_own=True)
@@ -4118,10 +4147,12 @@ class ChatMixin:
         leads.save_lead(self.repo, phone, now, stage="held", booking_id=parts[0].id,
                         from_city=(a.get("from_city") or "").strip()[:60] or None)
         q0 = av.quote(prop, types[0][0], self.repo.list_rate_rules(types[0][0].id), ci, co, 1)
-        ctx.summary_message = self._summary_text(prop, types[0][0], chosen["rooms"], chosen.get("extra_beds", 0),
+        ctx.summary_message = self._summary_text(prop, types[0][0], chosen["rooms"],
+                                                 sum(p.get("beds", 0) for p in chosen["mix"]),
                                                  ci, co, q0,
                                                  bk["adults"] + bk["children"], name=name, mobile=mobile,
-                                                 total=total, advance=advance, room_label=label)
+                                                 total=total, advance=advance, room_label=label,
+                                                 categories=categories)
         ctx.pay_message = t("pay", lang, id=parts[0].id, minutes=self.config.hold_minutes, advance=f"{advance:,}",
                             url=link.url)
         return {"ok": True, "booking_id": parts[0].id,

@@ -32,7 +32,7 @@ from app.resort.i18n import t
 from app.resort.models import Booking, ChatMessage, RoomType
 from app.whatsapp.parse import InboundMessage
 
-STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2}
+STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}
 STAY3 = {**STAY, "adults": 3, "rooms": 1}
 ASK = "Alleppey 10 nov to 12 nov 2 persons"
 NUMBERS = ("9497861924", "9995855789")
@@ -235,8 +235,12 @@ def test_the_prompt_counts_the_guest_and_never_children():
     assert '"me and 2 friends" = 3' in SYSTEM and "never children" in SYSTEM
 
 
-def test_adults_alone_get_2_per_room(world):
-    res, _ = call(world, "update_enquiry", {**STAY, "adults": 5}, said="Alleppey 10 nov to 12 nov 5 adults")
+def test_adults_alone_do_not_pick_rooms_the_guest_is_asked(world):
+    # owner, 2026-11-28: 5 adults never allocate 3 rooms; the guest's own room count is asked for
+    no_rooms = {k: v for k, v in STAY.items() if k != "rooms"}
+    res, _ = call(world, "update_enquiry", {**no_rooms, "adults": 5}, said="Alleppey 10 nov to 12 nov 5 adults")
+    assert res["facts"]["rooms_question"] is True and "rooms" not in res["facts"]
+    res, _ = call(world, "update_enquiry", {**no_rooms, "adults": 5, "rooms": 3}, said="3 rooms")
     assert res["facts"]["rooms"] == 3
 
 
@@ -383,7 +387,7 @@ def test_get_price_without_dates_asks_the_form_with_the_price_reason(world):
 
 def test_the_summary_shows_the_room_cost_per_night(world):
     _, sent = book(world)
-    assert "Room Cost - 4,000/Night" in dict((k, x) for k, x, _ in sent)["summary"]
+    assert "Deluxe - 1 Room x 4,000/Night x 2 Nights = 8,000" in dict((k, x) for k, x, _ in sent)["summary"]
 
 
 def test_an_invented_amount_is_flagged():
@@ -441,29 +445,29 @@ def test_a_lone_ok_after_code_answered_is_not_sent(agent):
 
 # --------------------------------------------------------------------------- M. big group
 
-BIG = {**STAY, "adults": 30}
+BIG = {**{k: v for k, v in STAY.items() if k != "rooms"}, "adults": 30}  # a big group gives no room count
 
 
 def test_a_big_group_gets_the_owners_text_and_one_team_alert(world):
-    res, sent = call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    res, sent = call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     assert res["facts"]["group_too_big"] and res["facts"]["free_rooms"] == 5 and "group_too_big" in keys(sent)
     assert sum("Big group" in x for x in world.wa.texts(STAFF)) == 1
 
 
 def test_the_big_group_text_and_alert_go_once(world):
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
-    res, sent = call(world, "update_enquiry", BIG, said="ok")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
+    res, sent = call(world, "update_enquiry", {**BIG, "rooms": 10}, said="ok")
     assert res["facts"]["group_message_already_sent"] and sent == []
     assert sum("Big group" in x for x in world.wa.texts(STAFF)) == 1
 
 
 def test_the_big_group_question_is_given_to_the_ai(world):
-    res, _ = call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    res, _ = call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     assert "Do you want to book the available 5 rooms for 15 people?" in res["note"]
 
 
 def test_accepting_the_free_rooms_books_them(world):
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     res, _ = call(world, "update_enquiry", {**BIG, "accept_free_rooms": True}, said="book the available rooms")
     assert res["facts"]["available"] is True and res["facts"]["rooms"] == 5
 
@@ -498,7 +502,7 @@ def test_the_same_stay_as_the_link_changes_nothing(world):
 
 
 def test_a_mixed_stay_is_one_hold(world):
-    book(world, {**STAY, "adults": 5})
+    book(world, {**STAY, "adults": 5, "rooms": 3})
     rows = held(world)
     assert len(rows) == 2 and holds.keep_newest(world.bot, GUEST) == [] and len(held(world)) == 2
 
@@ -847,31 +851,31 @@ def _more_rooms(w, units):
 
 
 def test_a_big_group_that_now_fits_hears_good_news_then_the_normal_flow(world):
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     _more_rooms(world, 10)
-    _, sent = call(world, "update_enquiry", BIG, said="any rooms now?")
+    _, sent = call(world, "update_enquiry", {**BIG, "rooms": 10}, said="any rooms now?")
     assert keys(sent)[:2] == ["group_fits", "rooms_ok"]
     assert sent[0][1] == "Good news, rooms are now available for your 30 people."
 
 
 def test_the_good_news_line_goes_once(world):
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     _more_rooms(world, 10)
-    call(world, "update_enquiry", BIG, said="any rooms now?")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="any rooms now?")
     _, sent = call(world, "update_enquiry", {**BIG, "check_in": "2026-11-10"}, said="ok check again")
     assert "group_fits" not in keys(sent)
 
 
 def test_more_free_rooms_still_too_few_resend_the_big_group_message(world):
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     _more_rooms(world, 2)
-    res, sent = call(world, "update_enquiry", BIG, said="any more rooms?")
+    res, sent = call(world, "update_enquiry", {**BIG, "rooms": 10}, said="any more rooms?")
     assert res["facts"]["more_rooms_now"] and keys(sent) == ["group_too_big"] and res["facts"]["free_rooms"] == 7
 
 
 def test_switching_rooms_on_tells_a_recent_guest_once_and_the_team(world):
     from app.resort.agent import group_watch as gw
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     _more_rooms(world, 10)
     assert gw.rooms_switched_on(world.bot, world.p1.id) == {"notified": 1, "team_call": 0}
     assert world.wa.texts(GUEST)[-1] == gw.GUEST_TEXT.format(adults=30, dates="10 Nov – 12 Nov 2026")
@@ -881,7 +885,7 @@ def test_switching_rooms_on_tells_a_recent_guest_once_and_the_team(world):
 
 def test_switching_rooms_on_after_24_hours_asks_the_team_to_call(world):
     from app.resort.agent import group_watch as gw
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     world.clock.advance(hours=25)
     before = len(world.wa.texts(GUEST))
     _more_rooms(world, 10)
@@ -891,15 +895,15 @@ def test_switching_rooms_on_after_24_hours_asks_the_team_to_call(world):
 
 def test_switching_rooms_on_that_still_do_not_fit_sends_nothing(world):
     from app.resort.agent import group_watch as gw
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     _more_rooms(world, 2)
     assert gw.rooms_switched_on(world.bot, world.p1.id) == {"notified": 0, "team_call": 0}
 
 
 def test_after_the_proactive_message_a_yes_check_has_no_second_good_news(world):
     from app.resort.agent import group_watch as gw
-    call(world, "update_enquiry", BIG, said="Alleppey 10 to 12 nov 30 people")
+    call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
     _more_rooms(world, 10)
     gw.rooms_switched_on(world.bot, world.p1.id)
-    _, sent = call(world, "update_enquiry", BIG, said="yes")
+    _, sent = call(world, "update_enquiry", {**BIG, "rooms": 10}, said="yes")
     assert "group_fits" not in keys(sent) and "rooms_ok" in keys(sent)

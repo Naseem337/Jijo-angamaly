@@ -19,7 +19,7 @@ from app.resort.db import SoldOut
 from app.resort.models import ChatMessage
 from app.resort.payments import PaymentError
 
-STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2}
+STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}
 SHAPE = {"ok", "facts", "sent", "next_step", "note"}
 
 

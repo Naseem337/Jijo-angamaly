@@ -1539,7 +1539,7 @@ def test_the_summary_is_built_in_english_laid_out_line_by_line_and_sent_before_t
         "1 Room",
         "*Deluxe*",
         "*Stay Only*",
-        "Room Cost - 4,000/Night",
+        "Deluxe - 1 Room x 4,000/Night x 2 Nights = 8,000",
         "Early Check-in Charges - 1,000",
         "Total Cost - 9,000", "",
         "As a procedure you may need to pay an advance to block the room.", "",
@@ -1556,7 +1556,7 @@ def test_extra_bed_shows_in_the_summary(world):
     to_summary(w, beds=1, adults=2)
     confirm(w)
     summary = next(t for t in w.wa.texts() if t.startswith("Following are the glimpse"))
-    assert "Extra Bed - 1,000" in summary and "2 PAX" in summary and "Total Cost - 9,000" in summary
+    assert "1 Extra Bed x 500/Night x 2 Nights = 1,000" in summary and "2 PAX" in summary and "Total Cost - 9,000" in summary
 
 
 def test_the_form_then_glimpse_then_ask_name_in_the_clients_order(world):

@@ -909,6 +909,17 @@ class AgentTools:
             return done(True, {**facts, "missing": enq.missing, "form_lines": pp.form_lines(got),
                                "form_reason": reason if reason in pp.FORM_REASONS else "booking"}, SENT_NOTE)
 
+        # 2b. the room count is the guest's to give (owner, 2026-11-28): the guest count never decides it. Until the guest
+        # says how many rooms (a number, or the rooms they picked) the question goes and no room is checked or allocated
+        if not wanted and not ids and not (held and held[0].rooms) and not args.get("accept_free_rooms"):
+            # an open booking already has its rooms; a big group's yes to 'book the available rooms' is the count itself
+            self.out.text("ask_rooms", t("ask_rooms", lang))
+            return done(True, {"place": bot._place_label(prop), "check_in": ci.isoformat(), "check_out": co.isoformat(),
+                               "nights": (co - ci).days, "adults": adults, "missing": ["rooms"], "rooms_question": True},
+                        "The question 'How many rooms would you need?' was sent by code: reply nothing more about rooms. "
+                        "If the guest is unsure, explain their options in your own words from tool results only, and "
+                        "allocate no rooms until they confirm a number.")
+
         # 4. everything is known: the room check
         pref, pick = ("", [])
         if len(set(ids)) == 1:
