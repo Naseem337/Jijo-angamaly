@@ -60,6 +60,30 @@ S: dict[str, dict[str, str]] = {
     "pay_nudge": _t(*["Please complete the advance payment to confirm your booking."] * 4),
     "sure": _t(*["Sure."] * 4),
     "say_again_short": _t(*["Sorry, could you say that again?"] * 4),  # the agent's last fallback (no 'sir')
+    # an emergency is active (2026-11-28): safety first, never the booking step. {numbers} = the team's numbers.
+    "emergency_safety": {
+        "en": "Please move to a safe place away from the fire, smoke or water if you can. Call 112 (emergency) or 101 "
+              "(fire service) now. If you cannot call, ask someone nearby to call and give them your exact location. "
+              "Please contact our team too: {numbers}.",
+        "ml": "കഴിയുമെങ്കിൽ തീ, പുക, വെള്ളം ഇവയിൽ നിന്ന് മാറി സുരക്ഷിതമായ സ്ഥലത്തേക്ക് പോകൂ. ഇപ്പോൾ തന്നെ 112 "
+              "(എമർജൻസി) അല്ലെങ്കിൽ 101 (ഫയർ) വിളിക്കൂ. വിളിക്കാൻ കഴിയില്ലെങ്കിൽ അടുത്തുള്ള ഒരാളോട് വിളിക്കാനും "
+              "നിങ്ങളുടെ കൃത്യമായ സ്ഥലം പറയാനും ആവശ്യപ്പെടൂ. റിസോർട്ട് ടീമിനെയും ബന്ധപ്പെടൂ: {numbers}.",
+        "ta": "முடிந்தால் நெருப்பு, புகை, தண்ணீர் ஆகியவற்றிலிருந்து விலகி பாதுகாப்பான இடத்துக்கு செல்லுங்கள். இப்போதே 112 "
+              "(அவசரம்) அல்லது 101 (தீயணைப்பு) அழையுங்கள். அழைக்க முடியவில்லை என்றால் அருகில் உள்ளவரிடம் அழைக்கச் சொல்லி "
+              "உங்கள் சரியான இடத்தைச் சொல்லுங்கள். எங்கள் குழுவையும் தொடர்பு கொள்ளுங்கள்: {numbers}.",
+        "hi": "अगर हो सके तो आग, धुएं या पानी से दूर किसी सुरक्षित जगह चले जाएं। अभी 112 (आपातकाल) या 101 (फायर) पर कॉल "
+              "करें। कॉल नहीं कर पा रहे हों तो पास के किसी व्यक्ति से कॉल करने और अपनी सटीक लोकेशन बताने को कहें। "
+              "हमारी टीम से भी संपर्क करें: {numbers}.",
+        "mn": "Pattumenkil theeyil, pukayil allenkil vellathil ninnu maari safe aaya sthalathu pokuka. Ippol thanne 112 "
+              "(emergency) allenkil 101 (fire) vilikkuka. Vilikkan pattillenkil aduthulla aalodu vilikkan parayuka, "
+              "ningalude sthalam kritiyayi parayuka. Team-ineyum bandhapedukuka: {numbers}.",
+        "tn": "Mudinja neruppu, pugai, thanni idhilirundhu vilagi paadhukaapaana idathukku po. Ippove 112 (emergency) "
+              "illa 101 (fire) kooppidunga. Kooppida mudiyalenna pakkathula irukkavanga kitta kooppida sollunga, unga "
+              "sariyana idatha sollunga. Engal team-aiyum thodarbu kollunga: {numbers}.",
+        "hn": "Agar ho sake to aag, dhuen ya paani se door kisi surakshit jagah chale jaayein. Abhi 112 (emergency) ya 101 "
+              "(fire) par call karein. Call nahi kar paa rahe to paas ke kisi vyakti se call karne aur apni sahi location "
+              "batane ko kahein. Hamari team se bhi sampark karein: {numbers}.",
+    },
     "owner_will_help": _t(*["Please contact the team directly: {numbers}."] * 4),
     "room_not_free": _t(*["Sorry, {room} is not free on your dates."] * 4),
     "no_other_room": _t(*["Sorry, no other room is free on your dates."] * 4),

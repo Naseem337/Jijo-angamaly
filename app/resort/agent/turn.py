@@ -288,7 +288,7 @@ def run_turn(bot: Any, llm: Any, phone: str, text: str, outbox: Outbox, *, swipe
             return {"ok": False, "facts": {"problem": reasons},
                     "note": f"Your reply was removed because: {'; '.join(reasons)}. Answer the guest's last message "
                             "again without that."}
-        if unreadable(text) and SWIPE_MARK not in swipe:  # nothing to read: the only place for 'say that again'
+        if unreadable(text) and SWIPE_MARK not in swipe and not conversation.emergency_note(bot, phone):  # nothing to read
             result.outcome = "say_again"
             outbox.text("say_again_short", t("say_again_short", I18N_LANG[words.now]))
             return {"ok": True, "facts": {"sent_to_guest": True}, "note": "A short answer went. Do not call reply() again."}
@@ -425,7 +425,7 @@ def run_turn(bot: Any, llm: Any, phone: str, text: str, outbox: Outbox, *, swipe
         if SWIPE_MARK in swipe:  # a swipe-reply never gets 'say that again' (owner, 2026-11-26)
             result.outcome = "say_again"
             outbox.text("say_again_short", WHICH_ROOM)
-        elif unreadable(text):  # owner, 2026-11-27: 'say that again' ONLY for a message with nothing to read
+        elif unreadable(text) and not conversation.emergency_note(bot, phone):  # owner, 2026-11-27: 'say that again' ONLY for a message with nothing to read
             result.outcome = "say_again"
             outbox.text("say_again_short", t("say_again_short", lang))
         else:
@@ -560,6 +560,8 @@ def unreadable(text: str) -> bool:
 def fallback_line(bot: Any, phone: str, tools: Any, lang: str) -> str:
     """What goes when the AI's answer could not be used twice: the big-group message again (this enquiry), else the
     open step of the enquiry, else the greeting's question. Never 'say that again'."""
+    if conversation.emergency_note(bot, phone):  # an emergency is active: safety first, never the booking text
+        return emergency_line(bot, phone, lang)
     enq = Enquiry.load(bot.repo, phone)
     prop = bot.repo.get_property(enq.place) if enq.place else None
     rec = tools._big_group()
@@ -569,8 +571,17 @@ def fallback_line(bot: Any, phone: str, tools: Any, lang: str) -> str:
     return step_line(bot, phone, lang) or "How may I assist you?"
 
 
+def emergency_line(bot: Any, phone: str, lang: str) -> str:
+    """The safety line for an active emergency (2026-11-28): 112 / 101 and the team's numbers, in the guest's language."""
+    enq = Enquiry.load(bot.repo, phone)
+    prop = bot.repo.get_property(enq.place) if enq.place else None
+    return t("emergency_safety", lang, numbers=bot._owner_numbers({"form_place": prop.id if prop else None}))
+
+
 def step_line(bot: Any, phone: str, lang: str) -> str:
     """The open step's owner text ('' when no step is open)."""
+    if conversation.emergency_note(bot, phone):  # the crash reply and every fallback: safety first
+        return emergency_line(bot, phone, lang)
     step = Enquiry.load(bot.repo, phone).next_step
     if step == "ask_location":
         return t("ask_location", lang, towns=towns_or(bot))

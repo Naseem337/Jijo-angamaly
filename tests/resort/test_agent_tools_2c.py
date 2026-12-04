@@ -319,13 +319,14 @@ def test_send_payment_link_lost_sends_the_link_and_hold_sends_the_pay_now_line(w
     assert again["sent"] == ["pay"] and again["next_step"] == "pay"
 
 
-def test_send_payment_link_after_the_hold_ran_out_checks_the_same_stay_and_sends_a_new_link(world):
-    w = world  # fix round 2: was "hold expired, nothing sent" (the AI then explained the expiry to the guest)
+def test_send_payment_link_after_the_hold_ran_out_sends_a_new_link_for_the_same_booking(world):
+    w = world  # expired-link fix (2026-11-28): the same booking gets a new link; no new summary, no new booking
     book(w)
-    w.clock.advance(minutes=20)  # the hold is 15 minutes
+    before = all_booking_ids(w)
+    w.clock.advance(minutes=20)  # the hold is 9 minutes
     result, texts, _ = run(w, "send_payment_link", {"reason": "lost"}, live=True)
-    assert result["ok"] and result["sent"][-2:] == ["summary", "pay"] and "rooms_ok" not in result["sent"]
-    assert result["next_step"] == "pay" and "http" in texts["pay"]
+    assert result["ok"] and result["sent"] == ["pay"] and "summary" not in result["sent"]
+    assert all_booking_ids(w) == before and "http" in texts["pay"]
 
 
 def test_send_payment_link_with_no_booking_or_a_bad_reason(world):

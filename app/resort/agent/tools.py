@@ -32,7 +32,9 @@ from app.resort.agent.mobile import check as check_mobile
 from app.resort.agent.script import to_latin
 from app.resort.chat import _Turn, _count_name, _money, close_word, display_phone, latin_places
 from app.resort.i18n import status_name, t
+from app.resort.db import SoldOut
 from app.resort.models import Property, RoomType
+from app.resort.payments import PaymentError
 from app.resort.refunds import cancellation_terms
 
 log = logging.getLogger(__name__)
@@ -50,6 +52,9 @@ OWNER_REASONS: dict[str, str] = {
     "call_request": "the guest wants to talk to the team",
     "change_or_cancel_paid": "the guest wants to change or cancel a PAID booking",
     "other": "the guest needs the team",
+    "emergency": "URGENT EMERGENCY: the guest reports danger (fire, smoke, flood, drowning, injury, trapped, unable to move, "
+                 "people in danger, or asks for residents or services to be alerted)",
+    "emergency_over": "the guest says the emergency is over",
 }
 
 LANGUAGE_FIELD = {"type": "string", "enum": list(LANGUAGES),
@@ -279,14 +284,6 @@ def _beds_on(booking: Any) -> int:
             digits = note.split(":", 1)[1].strip()
             return int(digits) if digits.isdigit() else 0
     return 0
-
-
-def _mobile_on(booking: Any) -> str:
-    """The mobile number on a booking: its code-written notes carry 'Mobile: N' ('' when none)."""
-    for note in (booking.notes or "").split(";"):
-        if note.strip().startswith("Mobile:"):
-            return note.split(":", 1)[1].strip()
-    return ""
 
 
 def _style(args: dict[str, Any], saved: str) -> str:
@@ -1733,8 +1730,9 @@ class AgentTools:
                 if b.payment_link_url and b.hold_expires_at and b.hold_expires_at > now]
         if not live:
             latest = next(iter(repo.list_bookings(phone=phone, limit=1)), None)
-            if latest is not None and latest.payment_link_id and latest.status in ("hold", "expired"):
-                return self._renew(latest, enq, style, start)
+            if latest is not None and latest.payment_link_id and latest.status in ("hold", "expired") \
+                    and not latest.paid_amount:
+                return self._relink_same(latest, enq, lang, start)
             return self._result(False, {"open_link": False}, start, enq,
                                 "No payment link is open for this guest: follow next_step.")
         b = live[0]
@@ -1751,24 +1749,73 @@ class AgentTools:
                             "Write nothing more unless the guest asked something else. Never explain the hold or when "
                             "the link expires.")
 
-    def _renew(self, old: Any, enq: Enquiry, style: str, start: int) -> dict[str, Any]:
-        """The guest wants the link again but its hold ran out (fix round 2): the same stay is checked again and, when the
-        rooms are still free, a new summary and link go at once with the old name and mobile (update_enquiry's relink).
-        Rooms gone -> the owner's no-room text. The guest is never told about the hold or its expiry."""
-        repo = self.bot.repo
-        parts = [b for b in repo.list_bookings(phone=self.phone, limit=10)
-                 if b.id == old.id or (old.payment_link_id and b.payment_link_id == old.payment_link_id)]
-        if not (enq.place and enq.check_in and enq.check_out and enq.adults):  # the stay comes from the old link
-            enq.place, enq.check_in, enq.check_out = old.property_id, old.check_in, old.check_out
-            enq.adults, enq.extra_beds = sum(b.adults for b in parts), sum(_beds_on(b) for b in parts)
-        enq.contact = {"name": old.guest_name or "", "mobile": _mobile_on(old) or "same"}
-        ci, co = enq.check_in.isoformat(), enq.check_out.isoformat()
-        enq.checked = {**(enq.checked or {}), "key": f"{enq.place}|{ci}|{co}|renew"}  # same dates, but a new check runs
-        enq.booking_id, enq.link_open = None, False
+    def _relink_same(self, old: Any, enq: Enquiry, lang: str, start: int) -> dict[str, Any]:
+        """Expired payment link (owner, 2026-11-28): the guest comes back for the link of an unpaid booking whose hold ran
+        out, possibly hours later. The provider is asked first: a payment that went through is verified and confirmed
+        the normal way (no new link). Otherwise the SAME booking gets a new link for its outstanding advance, once its
+        rooms are free again. No new booking, no new summary, the old link is never sent again. A genuine provider error
+        goes to the team; rooms that are gone get no link."""
+        bot, repo = self.bot, self.bot.repo
+        now = bot.clock.now()
+        hold = timedelta(minutes=bot.config.hold_minutes)
+        prop = repo.get_property(old.property_id)
+        numbers = self._numbers(prop)
+        if old.group_id:  # a split stay is handled by the team, as the dashboard does
+            return self._result(False, {"problem": "split stay", "numbers": numbers}, start, enq,
+                                "Reply exactly \"Please contact the team directly: {numbers}\". Promise nothing.")
+        try:
+            status = bot.payments.link_status(old.payment_link_id)
+        except PaymentError as exc:
+            log.error("Expired link: the payment status of %s could not be checked: %s", old.id, exc)
+            return self._result(False, {"problem": "payment status could not be checked", "numbers": numbers}, start,
+                                enq, "Reply exactly \"Please contact the team directly: {numbers}\". Promise nothing.")
+        if status.get("paid"):  # paid on the old link: verified, confirmed the normal way, no new link
+            if self.out.dry_run:
+                self.out.marker("confirmed")
+                return self._result(True, {"paid": True, "applied": False}, start, enq,
+                                    "Dry run: the payment was found but nothing was applied.")
+            from app.resort.agent import late_pay
+            outcome = late_pay.mark_paid(bot, booking_id=old.id, payment_id=status.get("payment_id", ""), out=self.out)
+            return self._result(True, {"paid": True, "outcome": outcome}, start, enq,
+                                "The payment is verified. The confirmation goes out by itself (or the team is told): "
+                                "write nothing more about a link.")
+        rt = repo.get_room_type(old.room_type_id)
+        desc = f"{prop.name if prop else ''}: {rt.name if rt else ''} x {old.rooms}, {av.fmt_range(old.check_in, old.check_out)}"
+        try:  # the same booking's outstanding advance, a new link (rooms are checked before anything is saved)
+            link = bot.payments.create_payment_link(
+                old.advance, old.id, old.guest_name, old.guest_phone, desc,
+                int((now + max(hold, timedelta(minutes=16))).timestamp()))
+        except PaymentError as exc:
+            log.error("Expired link: a new link for %s could not be made: %s", old.id, exc)
+            return self._result(False, {"problem": "payment link could not be created", "numbers": numbers}, start, enq,
+                                "Reply exactly \"Please contact the team directly: {numbers}\". Promise nothing.")
+        try:
+            repo.reinstate_hold(old, now, now + hold)
+        except SoldOut:  # the rooms went to someone else: the new link is closed, nothing is sent
+            try:
+                bot.payments.cancel_link(link.id)
+            except PaymentError as exc:
+                log.warning("Could not close the unused link for %s: %s", old.id, exc)
+            enq.checked, enq.link_open = None, False
+            enq.save(repo, self.phone)
+            return self._result(False, {"available": False, "problem": "those rooms are no longer free"}, start, enq,
+                                "Those rooms are no longer free for these dates. Tell the guest in one short line with "
+                                "reply() and offer other dates (update_enquiry). Do not send any link.")
+        old_link = old.payment_link_id
+        old.status, old.hold_expires_at = "hold", now + hold
+        old.payment_link_id, old.payment_link_url = link.id, link.url
+        repo.save_booking(old)
+        if old_link:
+            try:
+                bot.payments.cancel_link(old_link)  # closed so it can never be paid at the same amount twice
+            except PaymentError as exc:
+                log.warning("Could not close the expired link of %s: %s", old.id, exc)
+        self.out.text("pay", pay_text(old, lang, now))
+        enq.booking_id, enq.link_open = old.id, True
         enq.save(repo, self.phone)
-        result = self.update_enquiry({"language": style})
-        result["sent"] = self.out.keys[start:]
-        return result
+        return self._result(True, {"link_sent": True}, start, enq,
+                            "Write nothing more unless the guest asked something else. Never explain the hold or when "
+                            "the link expires.")
 
     def send_details(self, args: dict[str, Any]) -> dict[str, Any]:
         """Owner, 2026-11-26: a 'details' request -> the glimpse (once per conversation) as its own message, then the
@@ -1922,6 +1969,8 @@ class AgentTools:
         if reason not in OWNER_REASONS:  # free text instead of a reason: it goes to the staff
             reason, note = "other", (note or reason)[:200]
         prop = self._the_resort(enq, bot._open_hold(self.phone))
+        if reason in ("emergency", "emergency_over"):
+            return self._emergency(reason, note, start, enq, lang, prop)
         staff_line = note if reason == "other" and note else (f"{OWNER_REASONS[reason]}: {note}" if note
                                                                else OWNER_REASONS[reason])
         self._staff(staff_line, prop.id if prop else None, lang)
@@ -1933,6 +1982,53 @@ class AgentTools:
         return self._result(True, {"team_told": True, "reason": reason, "numbers": self._numbers(prop)}, start, enq,
                             "Nothing was sent to the guest: answer with reply(). Never agree to anything yourself, "
                             "never promise a call back or say the team will contact them.")
+
+    # ------------------------------------------------------------------ an emergency (2026-11-28)
+
+    def _emergency(self, reason: str, note: str, start: int, enq: Enquiry, lang: str, prop: Property | None
+                   ) -> dict[str, Any]:
+        """An emergency: the team gets an URGENT EMERGENCY message right away. It is sent here, not at the end of the
+        turn, so the result says whether it really went out (a failed send is never reported as sent). The conversation
+        stays in emergency handling until the guest says it is over (emergency_over). Nothing goes to the guest from here."""
+        bot, repo = self.bot, self.bot.repo
+        numbers = self._numbers(prop)
+        if reason == "emergency_over":
+            conversation.set_emergency(bot, self.phone, None)
+            return self._result(True, {"emergency_over": True}, start, enq,
+                                "The emergency is over: answer the guest's last message normally now.")
+        conversation.set_emergency(bot, self.phone, note or "an emergency was reported")
+        rows = repo.list_chat(self.phone, limit=200)
+        said = next((m.text for m in reversed(rows) if m.direction == "in"), "")
+        guest = repo.get_guest(self.phone)
+        text = "\n".join([
+            "URGENT EMERGENCY",
+            f"Guest: {guest.name if guest and guest.name else 'name not known'} {display_phone(self.phone)}",
+            f"Property: {prop.name if prop else 'not known yet'}",
+            f"Guest's message: \"{said[:500]}\"",
+            f"Reported: {note or 'see the message'}",
+        ])
+        team = bot.staff_numbers(prop.id if prop else None)
+        if self.out.dry_run:
+            self.out.marker("staff:emergency")
+            return self._result(True, {"alert_delivered": 0, "dry_run": True, "numbers": numbers}, start, enq,
+                                "Dry run: nothing was sent. Reply with the safety advice.")
+        delivered = 0
+        for number in team:
+            try:
+                bot.wa.send_text(number, text)
+                delivered += 1
+            except Exception as exc:  # outside the 24 h window or a network error: counted, never claimed as sent
+                log.error("URGENT emergency alert to ...%s failed: %s", number[-4:], exc)
+        failed = len(team) - delivered
+        if delivered and not failed:
+            advice = "The URGENT alert reached the team: you may say the team has been alerted. Now the safety advice, reply()."
+        elif delivered:
+            advice = "Only part of the team alert reached them: say only that the team has been told."
+        else:
+            advice = ("The team alert was NOT delivered: never say the team was alerted. Tell the guest with reply(): "
+                      f"call 112 or 101 now, and contact the team directly: {numbers}.")
+        return self._result(True, {"alert_delivered": delivered, "alert_failed": failed, "numbers": numbers},
+                            start, enq, advice)
 
     # ------------------------------------------------------------------ recall_old_chat (read only)
 

@@ -64,6 +64,32 @@ def remember(bot: Any, phone: str) -> dict[str, Any]:
     return conv
 
 
+# ------------------------------------------------------------------ an emergency (2026-11-28)
+
+EMERGENCY_KEY = "emergency"
+
+
+def set_emergency(bot: Any, phone: str, note: str | None) -> None:
+    """Mark an emergency as active in the current conversation (note = what was reported), or clear it (None). It ends
+    by itself with the conversation (a restart or a 12 h gap), like the enquiry."""
+    state = bot.repo.get_state(phone)
+    if note is None:
+        state.pop(EMERGENCY_KEY, None)
+    else:
+        conv = (state.get(STATE_KEY) or {}).get("started_at")
+        state[EMERGENCY_KEY] = {"conv": conv, "note": note[:200], "at": bot.clock.now().isoformat()}
+    bot.repo.set_state(phone, state)
+
+
+def emergency_note(bot: Any, phone: str) -> str | None:
+    """What was reported, when an emergency is active in THIS conversation; else None."""
+    state = bot.repo.get_state(phone)
+    em = state.get(EMERGENCY_KEY) or {}
+    if em and em.get("conv") == (state.get(STATE_KEY) or {}).get("started_at"):
+        return em.get("note") or "an emergency"
+    return None
+
+
 # ------------------------------------------------------------------ 'restart' (live bug 2026-11-25)
 
 
