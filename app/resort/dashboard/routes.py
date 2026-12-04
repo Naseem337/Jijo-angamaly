@@ -16,13 +16,13 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from app.core.clock import IST
 from app.core.phone import try_normalize_phone
 from app.resort import availability as av
-from app.resort import billing, refunds, stay
+from app.resort import billing, packages, refunds, stay
 from app.resort.dashboard import integrations
 from app.resort.dashboard.deps import (BASE, COOKIE, HERE, Auth, current_property, form_of, get_repo,
                                        make_session, now_utc, page, require_owner, require_user, templates, toast_url)
 from app.resort.db import SoldOut, check_password, hash_password
 from app.resort.paying import DESK_METHODS, METHODS, PaymentError, apply_payment, history, method_label
-from app.resort.models import (Booking, Charge, ChatMessage, DashboardUser, Property, RateRule, RoomType)
+from app.resort.models import (PER_PERSON, Booking, Charge, ChatMessage, DashboardUser, Property, RateRule, RoomType)
 
 router = APIRouter(prefix=BASE)
 log = logging.getLogger(__name__)
@@ -308,7 +308,10 @@ def api_quote(request: Request, auth: Auth = Depends(require_user)):
     options = av.room_options(rt, adults, children, free)
     need = av.min_rooms(rt, adults, children)
     rooms = int(q.get("rooms") or (options[0] if options else 1))
-    quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms)
+    try:
+        quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms)
+    except av.AdvanceNotConfigured as exc:  # a configuration error shown to the owner, never a guessed advance
+        return JSONResponse({"ok": False, "error": str(exc)})
     error = ""
     if need is None:
         error = "This room type cannot take this party"
@@ -337,11 +340,14 @@ async def booking_create(request: Request, auth: Auth = Depends(require_user)):
         raise redirect(toast_url(back, "!Enter a valid phone number"))
     if rooms not in av.room_options(rt, adults, children, rt.units):
         raise redirect(toast_url(back, f"!{rooms} room(s) cannot hold {adults} adults and {children} children"))
-    quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms)
+    try:
+        quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms)
+    except av.AdvanceNotConfigured as exc:
+        raise redirect(toast_url(back, f"!{exc}"))
     now = now_utc()
     method = f.get("pay_method") or ("cash" if f.get("payment") == "paid" else "")  # "payment=paid": the old form
     booking = Booking(prop.id, rt.id, phone, check_in, check_out, adults, children, rooms, quote.total, quote.advance,
-                      now, status="hold", guest_name=f.get("guest_name", "").strip(),
+                      now, status="hold", guest_name=f.get("guest_name", "").strip(), advance_pct=quote.advance_pct,
                       hold_expires_at=now + timedelta(hours=1), notes=f"Added by {auth.user.email}")
     if method:
         amount = _int(f, "pay_amount", quote.advance, 0, quote.total) or quote.advance
@@ -1159,7 +1165,18 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     p.map_url, p.description, p.policies = f.get("map_url", "").strip(), f.get("description", "").strip(), \
         f.get("policies", "").strip()
     p.checkin_time, p.checkout_time = f.get("checkin_time", "14:00") or "14:00", f.get("checkout_time", "11:00") or "11:00"
-    p.advance_pct, p.gst_pct = _int(f, "advance_pct", 50, 1, 100), _int(f, "gst_pct", 0, 0, 40)
+    # Both numbers are entered explicitly: blank or out of range refuses the whole save (never a silent 0 or old value).
+    advance_raw, gst_raw = str(f.get("advance_pct", "")).strip(), str(f.get("gst_pct", "")).strip()
+    if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Advance to pay online must be a whole number from 1 to 100"))
+    if not (gst_raw.isdigit() and 0 <= int(gst_raw) <= 40):
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!GST must be a whole number from 0 to 40"))
+    p.advance_pct, p.advance_pct_set = int(advance_raw), True  # saved explicitly: packages book only once this is set
+    p.gst_pct = int(gst_raw)
+    link_raw = str(f.get("package_link_minutes", "")).strip()  # package payment link time; empty = refused until set
+    if link_raw and not (link_raw.isdigit() and 1 <= int(link_raw) <= 60):
+        raise redirect(toast_url(f"{BASE}/properties/{p.id}", "!Package payment link time must be a whole number of minutes from 1 to 60"))
+    p.package_link_minutes = int(link_raw) if link_raw else None
     p.staff_numbers = staff  # photos are managed by the photo gallery (property_photos), not this form
     p.highlights = _lines(f.get("highlights", ""))[:12]
     p.stay_info = f.get("stay_info", "").strip()[:3000]
@@ -1174,8 +1191,117 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     if rows:
         p.cancel_policy = sorted(rows, key=lambda r: -r["days_before"])
     p.active = f.get("active") == "on"
+    p.pricing = PER_PERSON if f.get("pricing") == PER_PERSON else "room"  # packages (Kanthalloor) or rooms
     repo.save_property(p)
     raise redirect(toast_url(f"{BASE}/properties/{p.id}", "Property saved"))
+
+
+@router.get("/properties/{property_id}/packages")
+def packages_page(property_id: str, request: Request, auth: Auth = Depends(require_user),
+                  nights: int = 1, stay: str = "", adults: int = 2):
+    """Kanthalloor package management: every package, itinerary, photo, stay type and custom section is edited here;
+    the agent reads the saved content on each call. The preview is the message the guest gets (same code)."""
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    doc = packages.doc_of(p)
+    pkg = packages.package_for(doc, nights) or next(iter(doc["packages"]), None)
+    chosen = packages.stay_for(doc, stay) or next(iter(packages.enabled_stays(doc)), None)
+    preview = None
+    if pkg is not None and chosen is not None:
+        ci = date.today() + timedelta(days=30)
+        try:
+            q = packages.quote(doc, p, pkg, chosen, max(1, min(adults, 20)), 0)
+            body = packages.summary_text(pkg, chosen, q, ci, ci + timedelta(days=pkg["nights"]))
+        except packages.PackageError as exc:
+            body = f"Not bookable yet: {exc}. The team is told when a guest asks."
+        preview = {"text": "\n\n".join([packages.package_text(pkg), packages.stay_text(chosen), body]),
+                   "photos": packages.photo_refs_of(pkg) + packages.photo_refs_of(chosen)}
+    return page(request, "kanth_packages.html", auth, nav="properties", p=p, doc=doc,
+                problems=packages.problems_of(doc), preview=preview, pick_nights=nights, pick_stay=stay, adults=adults)
+
+
+@router.get("/properties/{property_id}/package-bookings")
+def package_bookings_page(property_id: str, request: Request, auth: Auth = Depends(require_user), on: str = ""):
+    """Kanthalloor package bookings, and the stock for one night: units configured, busy and free for that date."""
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    doc = packages.doc_of(p)
+    try:
+        day = date.fromisoformat(on) if on else today_ist() + timedelta(days=1)
+    except ValueError:
+        day = today_ist() + timedelta(days=1)
+    bookings = repo.list_package_bookings(p.id)
+    stock = []
+    for stay_row in doc["stays"]:
+        busy = {u for b in bookings if b["stay_id"] == stay_row["id"] and b["status"] in ("paid", "hold")
+                and (b["status"] == "paid" or (b.get("hold_expires_at") or "") > datetime.now(timezone.utc).isoformat())
+                and b["check_in"] <= day.isoformat() < b["check_out"] for u in b.get("units", [])}
+        stock.append({"name": stay_row["name"], "units": stay_row.get("units"), "busy": len(busy),
+                      "free": (stay_row.get("units") or 0) - len(busy) if stay_row.get("units") is not None else None})
+    alerts = repo.list_package_alerts(p.id)  # what the team was told, and whether it reached anyone (never assumed)
+    return page(request, "package_bookings.html", auth, nav="properties", p=p, bookings=bookings, stock=stock, on=day,
+                alerts=alerts, staff_missing=not p.staff_numbers)
+
+
+@router.get("/properties/{property_id}/package-bookings/{booking_id}")
+def package_booking_detail(property_id: str, booking_id: str, request: Request, auth: Auth = Depends(require_user)):
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    pb = repo.get_package_booking(booking_id)
+    if pb is None or pb["property_id"] != p.id:
+        raise HTTPException(404, "No such package booking")
+    return page(request, "package_booking_detail.html", auth, nav="properties", p=p, pb=pb)
+
+
+@router.post("/properties/{property_id}/package-bookings/{booking_id}/cancel")
+async def package_booking_cancel(property_id: str, booking_id: str, request: Request, auth: Auth = Depends(require_user)):
+    await _photo_form(request, auth)  # CSRF
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    pb = repo.get_package_booking(booking_id)
+    if pb is None or pb["property_id"] != p.id:
+        raise HTTPException(404, "No such package booking")
+    from app.resort import package_booking as pbk
+    from app.resort.services import get_services
+    result = pbk.cancel(get_services().bot, booking_id, now_utc())
+    raise redirect(toast_url(f"{BASE}/properties/{p.id}/package-bookings/{booking_id}", result.capitalize()))
+
+
+@router.post("/properties/{property_id}/packages/action")
+async def packages_action(property_id: str, request: Request, auth: Auth = Depends(require_user)):
+    from app.resort import photos as ph
+    form = await _photo_form(request, auth)  # CSRF checked; works for the photo upload (multipart) too
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    base = f"{BASE}/properties/{p.id}/packages"
+    action = str(form.get("action", ""))
+    doc = packages.doc_of(p)
+    before = packages.all_refs(doc)
+    ref = ""
+    upload = form.get("file")
+    if getattr(upload, "filename", "") and action in ("photo_add", "field_save"):
+        try:
+            ref = ph.save_photo(await upload.read())
+        except ph.PhotoError as exc:
+            raise redirect(toast_url(base, f"!{exc}"))
+    try:
+        message = packages.apply(doc, action, form, ref)
+    except ValueError as exc:
+        if ref:
+            ph.delete_photo(ref)
+        raise redirect(toast_url(base, f"!{exc}"))
+    touched = str(form.get("id", ""))
+    blocked = [msg for item_id, msg in packages.problems_of(doc) if item_id == touched and action in ("pkg_save", "stay_save")]
+    if blocked:  # validated before publishing: an incomplete package that is on is not saved
+        if ref:
+            ph.delete_photo(ref)
+        raise redirect(toast_url(base, "!Not saved, the package is not complete: " + "; ".join(blocked)))
+    p.packages = doc
+    repo.save_property(p)
+    for gone in before - packages.all_refs(doc):  # a removed photo's file goes too
+        ph.delete_photo(gone)
+    anchor = "".join(ch for ch in str(form.get("anchor", "")) if ch.isalnum() or ch in "-_")
+    raise redirect(toast_url(f"{base}#{anchor}" if anchor else base, message))
 
 
 @router.post("/properties/{property_id}/delete")
@@ -1260,6 +1386,11 @@ async def room_save(property_id: str, room_id: str, request: Request, auth: Auth
     rt.units, rt.max_adults = _int(f, "units", 1, 1, 500), _int(f, "max_adults", 2, 1, 20)
     rt.max_children, rt.max_occupancy = _int(f, "max_children", 1, 0, 20), _int(f, "max_occupancy", 3, 1, 40)
     rt.base_rate = _int(f, "base_rate", 0)
+    advance_raw = str(f.get("advance_pct", "")).strip()  # per room type; blank or out of range refuses the save
+    if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}/rooms/{room_id}",
+                                 "!Advance to pay online must be a whole number from 1 to 100 for this room type"))
+    rt.advance_pct = int(advance_raw)
     rt.weekend_rate = _int(f, "weekend_rate") if f.get("weekend_rate", "").strip() else None
     rt.description, rt.amenities = f.get("description", "").strip(), f.get("amenities", "").strip()
     rt.priority = _int(f, "priority", 1, 1, 99)

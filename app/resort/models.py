@@ -28,6 +28,10 @@ class Property:
     checkin_time: str = "14:00"
     checkout_time: str = "11:00"
     advance_pct: int = 50  # % of the total paid online to confirm
+    advance_pct_set: bool = False  # True once the owner saved advance_pct in the dashboard (package bookings need it)
+    # Kanthalloor package payment links: minutes before an unpaid hold (and its link) ends. Set in the dashboard, saved
+    # with each package booking. None = not set: package payment links are refused until the owner saves it.
+    package_link_minutes: int | None = None
     gst_pct: int = 0  # 0 = rates already include GST
     address: str = ""
     map_url: str = ""
@@ -52,7 +56,14 @@ class Property:
     # word for word. None = never set (the seed may fill it once); [] = the owner deleted them all.
     owner_answers: list[dict] | None = None
     active: bool = True
+    # "room" (rooms and rates, the default) or "per_person" (packages with a duration, priced per guest; Kanthalloor)
+    pricing: str = "room"
+    # The per-person package content the owner edits in the dashboard (app/resort/packages.py): packages, stays, sections
+    packages: dict = field(default_factory=dict)
     id: str = field(default_factory=lambda: new_id("P"))
+
+
+PER_PERSON = "per_person"
 
 
 @dataclass
@@ -69,6 +80,9 @@ class RoomType:
     amenities: str = ""
     photo_urls: list[str] = field(default_factory=list)
     priority: int = 1  # 1 = offered first; the bot offers only the top-priority room type that is free and fits
+    # % of this category's total paid online to confirm. Set in the dashboard per category. None = not set: no payment
+    # link is made for this category until it is (never a default).
+    advance_pct: int | None = None
     room_list: list[str] = field(default_factory=list)  # room numbers in priority order: the first free one is given first
     number_photos: dict[str, list[str]] = field(default_factory=dict)  # room number -> that room's own photos
     active: bool = True
@@ -119,6 +133,7 @@ class Booking:
     cancel_reason: str = ""
     notes: str = ""
     group_id: str = ""  # one stay split over room types (1 Basic + 1 Standard): every part has the first part's id
+    advance_pct: int = 0  # the room category's advance % this booking was priced with (snapshot; 0 = before it was stored)
     id: str = field(default_factory=lambda: new_id("RB"))
 
     @property

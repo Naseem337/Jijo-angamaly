@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf_field %}
+{% block title %}{{ pb.id }} · {{ p.name }} · Resort Desk{% endblock %}
+{% block content %}
+<div class="bd-title"><h1>Package booking {{ pb.id }}</h1></div>
+<p><a class="btn" href="{{ BASE }}/properties/{{ p.id }}/package-bookings">Back to package bookings</a></p>
+<section class="card"><h3>Guest and stay</h3>
+<dl>
+  <dt>Guest</dt><dd>{{ pb.guest_name or 'Guest' }} · {{ pb.phone }}</dd>
+  <dt>Dates</dt><dd>{{ pb.check_in }} to {{ pb.check_out }} ({{ pb.nights }} night(s))</dd>
+  <dt>Adults</dt><dd>{{ pb.adults }}</dd>
+  <dt>Package</dt><dd>{{ pb.package_name }}</dd>
+  <dt>Stay</dt><dd>{{ pb.stay_name }}</dd>
+  <dt>Units</dt><dd>{{ pb.units|join(', ') or 'none held' }} (adults per unit: {{ pb.occupancy|join(', ') }})</dd>
+</dl></section>
+<section class="card"><h3>Price</h3>
+<dl>
+  <dt>Per person</dt><dd>{{ '{:,}'.format(pb.rate_pp) }}</dd>
+  <dt>Package subtotal</dt><dd>{{ '{:,}'.format(pb.subtotal) }} ({{ pb.adults }} adults)</dd>
+  <dt>BBQ</dt><dd>{% if pb.bbq_kg %}{{ pb.bbq_kg }} kg x {{ '{:,}'.format(pb.bbq_rate) }}/kg = {{ '{:,}'.format(pb.bbq_amount) }}{% else %}not requested{% endif %}</dd>
+  <dt>Total</dt><dd>{{ '{:,}'.format(pb.total) }}</dd>
+  <dt>Advance ({{ pb.advance_pct }}%)</dt><dd>{{ '{:,}'.format(pb.advance) }}</dd>
+  <dt>Balance</dt><dd>{{ '{:,}'.format(pb.balance) }}</dd>
+</dl></section>
+<section class="card"><h3>Status</h3>
+<dl>
+  <dt>Booking</dt><dd>{{ pb.status }}</dd>
+  <dt>Hold until</dt><dd>{{ pb.hold_expires_at or '–' }}</dd>
+  <dt>Payment link</dt><dd>{{ pb.payment_link_id or 'none' }}{% if pb.payment_link_url %} · <a href="{{ pb.payment_link_url }}" target="_blank" rel="noopener">open</a>{% endif %}</dd>
+  <dt>Paid</dt><dd>{{ '{:,}'.format(pb.paid_amount) }}{% if pb.paid_at %} at {{ pb.paid_at }}{% endif %}{% if pb.payment_id %} · payment {{ pb.payment_id }}{% endif %}</dd>
+</dl>
+{% if pb.status != 'paid' and pb.status != 'cancelled' %}
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/package-bookings/{{ pb.id }}/cancel">{{ csrf_field(csrf) }}<button class="btn danger" type="submit">Cancel this booking and release its units</button></form>
+{% endif %}
+</section>
+<section class="card"><h3>History</h3><ul>{% for line in pb.history %}<li>{{ line }}</li>{% else %}<li>Nothing yet.</li>{% endfor %}</ul></section>
+{% endblock %}

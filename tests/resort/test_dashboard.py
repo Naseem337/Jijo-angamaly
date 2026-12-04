@@ -83,7 +83,7 @@ def test_create_property_and_room_type(env):
     repo, app, _ = env
     client, token = login(app)
     resp = client.post(f"{BASE}/properties/new", data={
-        "csrf": token, "name": "Sea View Staycation", "city": "Varkala", "advance_pct": "50", "active": "on",
+        "csrf": token, "name": "Sea View Staycation", "city": "Varkala", "advance_pct": "50", "gst_pct": "0", "active": "on",
         "staff_numbers": "9847012345"})
     assert resp.status_code == 200
     prop = next(p for p in repo.list_properties() if p.name == "Sea View Staycation")

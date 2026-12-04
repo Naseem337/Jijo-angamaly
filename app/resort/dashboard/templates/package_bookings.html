@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf_field %}
+{% block title %}Package bookings · {{ p.name }} · Resort Desk{% endblock %}
+{% block content %}
+<div class="bd-title"><h1>Package bookings · {{ p.name }}</h1></div>
+<p><a class="btn" href="{{ BASE }}/properties/{{ p.id }}/packages">Packages and stock settings</a></p>
+{% if staff_missing %}<div class="banner warn">No staff WhatsApp number is set for this property. Package alerts cannot reach anyone: add one in the property form.</div>{% endif %}
+<section class="card"><h3>Staff alerts</h3>
+<p class="muted">Each alert the team should receive, and whether WhatsApp accepted it. "failed" or "no_recipient" needs action.</p>
+<table><thead><tr><th>When (UTC)</th><th>Status</th><th>Booking</th><th>Detail</th></tr></thead><tbody>
+{% for a in alerts %}<tr><td>{{ a.at[:16] }}</td><td><span class="pill {{ 'paid' if a.status == 'sent' else 'cancelled' }}">{{ a.status }}</span></td><td>{{ a.booking_id or '–' }}</td><td>{{ a.detail }}</td></tr>
+{% else %}<tr><td colspan="4">No alerts yet.</td></tr>{% endfor %}
+</tbody></table></section>
+
+<section class="card"><h3>Stock for one night</h3>
+<form method="get" action="{{ BASE }}/properties/{{ p.id }}/package-bookings" class="inline">
+  <label>Night of <input type="date" name="on" value="{{ on.isoformat() }}"></label><button class="btn" type="submit">Show</button>
+</form>
+<table><thead><tr><th>Stay</th><th>In stock</th><th>Busy</th><th>Free</th></tr></thead><tbody>
+{% for row in stock %}<tr><td>{{ row.name }}</td><td>{{ row.units if row.units is not none else 'not set' }}</td><td>{{ row.busy }}</td><td>{{ row.free if row.free is not none else '–' }}</td></tr>
+{% else %}<tr><td colspan="4">No stay types yet.</td></tr>{% endfor %}
+</tbody></table>
+</section>
+
+<section class="card"><h3>Bookings</h3>
+<table><thead><tr><th>Guest</th><th>Dates</th><th>Adults</th><th>Package</th><th>Stay</th><th>Units</th><th>Total</th><th>Advance</th><th>Balance</th><th>Status</th></tr></thead><tbody>
+{% for b in bookings %}<tr>
+  <td><a href="{{ BASE }}/properties/{{ p.id }}/package-bookings/{{ b.id }}">{{ b.guest_name or 'Guest' }}</a><br><small>{{ b.id }}</small></td>
+  <td>{{ b.check_in }} to {{ b.check_out }}</td><td>{{ b.adults }}</td><td>{{ b.package_name }}</td><td>{{ b.stay_name }}</td>
+  <td>{{ b.units|join(', ') }}</td><td>{{ '{:,}'.format(b.total) }}</td><td>{{ '{:,}'.format(b.advance) }}</td><td>{{ '{:,}'.format(b.balance) }}</td>
+  <td>{{ b.status }}</td></tr>
+{% else %}<tr><td colspan="10">No package bookings yet.</td></tr>{% endfor %}
+</tbody></table>
+</section>
+{% endblock %}

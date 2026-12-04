@@ -16,9 +16,16 @@ LANGUAGES = ("en", "manglish", "tanglish", "hinglish")
 
 # What the guest or the AI should do next. `check` is the one value beyond the design's list: everything is known but
 # no room check has run yet (a tool normally runs it in the same call).
-NEXT_STEPS = ("ask_location", "ask_details", "ask_rooms", "check", "ask_extra_bed", "ask_contact", "pay", "done")
+NEXT_STEPS = ("ask_location", "ask_details", "ask_rooms", "check", "ask_extra_bed", "ask_contact", "pay", "done",
+              "ask_stay", "confirm_stay", "package_sent")
 
 _NEXT_TEXT = {
+    "ask_stay": "per-person package: the package is shown (by code); ask which stay the guest wants, A-Frame or Tent "
+                "(code sends the question); pass the choice to update_enquiry as stay_type",
+    "confirm_stay": "the stay and the summary are shown (by code): ask the guest to confirm; when they say yes, call "
+                    "confirm_package",
+    "package_sent": "the guest confirmed the package: the team has the request and will contact them; do not quote a "
+                    "payment link or an amount",
     "ask_location": "the resort is not known: ask the location",
     "ask_details": "dates or persons are missing: ask with the details form (only the missing lines)",
     "ask_rooms": "dates and persons are known but the guest has not said how many rooms: ask 'How many rooms would you "
@@ -62,6 +69,12 @@ class Enquiry:
     checked_at: str | None = None  # when the last room check ran (ISO time; owner 2026-11-27: kept up to 7 days)
     saved_on: str | None = None  # set when the enquiry comes from an earlier conversation: the old check no longer counts
     dates_passed: bool = False  # the saved dates were in the past when the guest came back
+    per_person: bool = False  # the resort is priced per person (packages): no rooms are asked or checked
+    stay_type: str | None = None  # per-person resorts: the stay id the guest chose (A-Frame / Tent)
+    package_shown: str | None = None  # per-person resorts: the package id whose details were sent in this enquiry
+    package_confirmed: bool = False  # per-person resorts: the guest said yes to the summary (team alerted)
+    package_booking_id: str | None = None  # per-person resorts: the package booking made for this enquiry (PB-...)
+    bbq_kg: int = 0  # per-person resorts: BBQ kilos the guest asked for (0 = none, never added by code)
 
     @property
     def active(self) -> bool:
@@ -105,6 +118,10 @@ class Enquiry:
             return "ask_details"
         if self.checked is not None and self.checked.get("available") is False:
             return "ask_details"  # not available: other dates are needed
+        if self.per_person:  # packages: no rooms are asked or checked (Kanthalloor)
+            if not self.stay_type:
+                return "ask_stay"
+            return "package_sent" if self.package_confirmed else "confirm_stay"
         if not self.has_rooms:
             return "ask_rooms"
         if self.checked is None:
@@ -177,7 +194,10 @@ class Enquiry:
                 "photo_wish": self.photo_wish, "intro_sent": self.intro_sent,
                 "bed_asked_for": self.bed_asked_for, "bed_answered_for": self.bed_answered_for,
                 "contact": self.contact, "started": self.started, "told": self.told,
-                "checked_at": self.checked_at, "saved_on": self.saved_on, "dates_passed": self.dates_passed}
+                "checked_at": self.checked_at, "saved_on": self.saved_on, "dates_passed": self.dates_passed,
+                "per_person": self.per_person, "stay_type": self.stay_type, "package_shown": self.package_shown,
+                "package_confirmed": self.package_confirmed,
+                "package_booking_id": self.package_booking_id, "bbq_kg": self.bbq_kg}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> Enquiry:
@@ -199,7 +219,11 @@ class Enquiry:
                    bed_asked_for=d.get("bed_asked_for") or None, bed_answered_for=d.get("bed_answered_for") or None,
                    contact=d.get("contact") or None, started=bool(d.get("started")), told=d.get("told") or None,
                    checked_at=d.get("checked_at") or None, saved_on=d.get("saved_on") or None,
-                   dates_passed=bool(d.get("dates_passed")))
+                   dates_passed=bool(d.get("dates_passed")),
+                   per_person=bool(d.get("per_person")), stay_type=d.get("stay_type") or None,
+                   package_shown=d.get("package_shown") or None,
+                   package_confirmed=bool(d.get("package_confirmed")),
+                   package_booking_id=d.get("package_booking_id") or None, bbq_kg=int(d.get("bbq_kg") or 0))
 
     @classmethod
     def load(cls, repo: Any, phone: str) -> Enquiry:

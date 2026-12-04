@@ -130,6 +130,18 @@ def night_rate(rt: RoomType, rules: list[RateRule], night: date) -> int:
     return rt.base_rate
 
 
+class AdvanceNotConfigured(ValueError):
+    """The room category has no advance percentage saved in the dashboard. No payment link is made for it."""
+
+
+def advance_for(rt: RoomType, total: int) -> int:
+    """The advance for a total priced in this room category, with the category's own saved percentage."""
+    if not isinstance(rt.advance_pct, int) or isinstance(rt.advance_pct, bool) or not 1 <= rt.advance_pct <= 100:
+        raise AdvanceNotConfigured(f"the advance for the room type '{rt.name}' is not set in the dashboard "
+                                   f"(Rooms and rates > {rt.name} > advance)")
+    return round(total * rt.advance_pct / 100)
+
+
 @dataclass(frozen=True)
 class Quote:
     nights: int
@@ -139,6 +151,7 @@ class Quote:
     total: int
     advance: int
     per_night: list[tuple[date, int]]
+    advance_pct: int = 0  # the category's percentage used for `advance` (snapshot)
 
 
 def quote(prop: Property, rt: RoomType, rules: list[RateRule], check_in: date, check_out: date,
@@ -150,8 +163,8 @@ def quote(prop: Property, rt: RoomType, rules: list[RateRule], check_in: date, c
     subtotal = sum(rate for _, rate in per_night) * rooms + extra_beds * prop.extra_bed_rate * nights
     gst = round(subtotal * prop.gst_pct / 100)
     total = subtotal + gst
-    advance = round(total * prop.advance_pct / 100)
-    return Quote(nights, rooms, subtotal, gst, total, advance, per_night)
+    advance = advance_for(rt, total)  # this category's own percentage; a missing one raises (no payment link)
+    return Quote(nights, rooms, subtotal, gst, total, advance, per_night, rt.advance_pct)
 
 
 # --------------------------------------------------------------------------- availability

@@ -16,8 +16,10 @@ from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 
+from app.resort import package_booking
 from app.resort.i18n import t
 from app.resort.payments import PaymentEvent, parse_event, verify_webhook_signature
 from app.resort.services import ResortServices, build_resort_services, get_services
@@ -115,6 +117,8 @@ def _handle_message(services: ResortServices, msg) -> None:
 
 def handle_payment_event(services: ResortServices, event: PaymentEvent) -> str:
     bot = services.bot
+    if package_booking.is_package_id(event.booking_id):  # Kanthalloor package bookings have their own path
+        return package_booking.handle_event(bot, event, bot.clock.now())
     ids = {"booking_id": event.booking_id, "link_id": event.payment_link_id}
     if event.kind == "paid":
         if bot.config.agent_mode == "agent":  # a payment after the 9-minute hold: rooms re-checked (agent/late_pay.py)
@@ -140,6 +144,15 @@ async def razorpay_webhook(request: Request, background: BackgroundTasks) -> dic
     if event is None:
         return {"status": "ignored"}
     services = _services(request)
+    if package_booking.is_package_id(event.booking_id):
+        # Kanthalloor: processed BEFORE answering. A crash or restart mid-way answers Razorpay with an error, and Razorpay
+        # sends the event again (it retries only non-2xx answers). The room path below is unchanged.
+        try:
+            await run_in_threadpool(handle_payment_event, services, event)
+        except Exception as exc:
+            log.exception("Package payment event %s not processed; Razorpay will retry", event.kind)
+            raise HTTPException(500, "not processed, retry") from exc
+        return {"status": "ok"}
 
     def run() -> None:
         try:
@@ -174,6 +187,7 @@ def agent_sweep(bot, now=None) -> dict[str, int]:
     reminded = remind_once(bot, now)
     closed = close_due_links(bot, now)
     expired = bot.repo.expire_holds(now)  # released quietly: no "expired" message to the guest
+    package_booking.release_holds(bot, now)  # Kanthalloor package holds: the same rule, their own table
     out = {"expired": len(expired), "reminded": reminded}
     if closed:
         out["links_closed"] = closed

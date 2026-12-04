@@ -14,9 +14,10 @@ import logging
 import secrets
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +73,68 @@ CREATE TABLE IF NOT EXISTS id_proofs (id TEXT PRIMARY KEY, booking_id TEXT NOT N
 CREATE INDEX IF NOT EXISTS id_proofs_booking ON id_proofs(booking_id);
 CREATE TABLE IF NOT EXISTS photo_info (ref TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', sha TEXT NOT NULL DEFAULT '',
     common INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS package_bookings (id TEXT PRIMARY KEY, property_id TEXT NOT NULL, stay_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('hold', 'paid', 'expired', 'failed', 'cancelled')),
+    check_in TEXT NOT NULL, check_out TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS package_bookings_stay ON package_bookings (property_id, stay_id, check_in, check_out);
+CREATE TABLE IF NOT EXISTS package_leases (key TEXT PRIMARY KEY, token TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS package_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, property_id TEXT NOT NULL,
+    booking_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '', at TEXT NOT NULL);
 """
+
+LEASE_TTL = 120  # seconds: a lease whose holder died is taken over after this (the holder's work takes far less)
+
+
+class LeaseBusy(RuntimeError):
+    """Another request (in this process or another one) holds the lease for this booking or guest."""
+
+
+class DuplicatePackageBooking(RuntimeError):
+    """The guest already has an open package booking for these stay dates (the database refuses a second one)."""
+
+
+class LeaseLost(RuntimeError):
+    """This request no longer owns the lease: it expired, or another request took it. Nothing may be changed."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)  # real time: leases are about other processes, not the bot's test clock
+
+
+class Lease:
+    """A lease this request holds. The token is the owner: only the holder of the current token can extend, check or
+    release the row. `beat()` extends it, `check()` proves it is still ours, and `lost` is set once it is not."""
+
+    def __init__(self, repo: ResortRepo, key: str, token: str, ttl_s: int) -> None:
+        self.repo, self.key, self.token, self.ttl_s = repo, key, token, ttl_s
+        self.lost = False
+
+    def beat(self) -> bool:
+        """Extend the lease. False (and lost) when another owner holds the row now."""
+        if self.lost:
+            return False
+        expires = (_now() + timedelta(seconds=self.ttl_s)).isoformat()
+        with self.repo._tx() as db:
+            ok = db.execute("UPDATE package_leases SET expires_at=? WHERE key=? AND token=?",
+                            (expires, self.key, self.token)).rowcount == 1
+        if not ok:
+            self.lost = True
+        return ok
+
+    def check(self) -> None:
+        """Raise LeaseLost unless this request still owns a live lease."""
+        if self.lost:
+            raise LeaseLost(f"lease {self.key} was lost")
+        row = self.repo._one("SELECT token, expires_at FROM package_leases WHERE key=?", (self.key,))
+        if row is None or row["token"] != self.token or row["expires_at"] <= _now().isoformat():
+            self.lost = True
+            raise LeaseLost(f"lease {self.key} is no longer held by this request")
+
+    def release(self) -> None:
+        """Delete the row only while it is still this owner's (a stale owner never removes a newer lease)."""
+        with self.repo._tx() as db:
+            db.execute("DELETE FROM package_leases WHERE key=? AND token=?", (self.key, self.token))
 
 
 def _dt(value: str | None) -> datetime | None:
@@ -96,6 +158,7 @@ def _booking(row: sqlite3.Row) -> Booking:
         payment_ref=row["payment_ref"], amount_paid=row["amount_paid"], payment_note=row["payment_note"],
         received_by=row["received_by"], checked_in_at=_dt(row["checked_in_at"]),
         checked_out_at=_dt(row["checked_out_at"]), room_numbers=row["room_numbers"], group_id=row["group_id"],
+        advance_pct=row["advance_pct"],
         cancel_reason=row["cancel_reason"], notes=row["notes"])
 
 
@@ -113,6 +176,7 @@ def check_password(password: str, stored: str) -> bool:
 class ResortRepo:
     def __init__(self, path: Path | str) -> None:
         self._lock = threading.RLock()
+        self._tls = threading.local()  # the leases this thread holds (see guard)
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(SCHEMA)
@@ -121,12 +185,18 @@ class ResortRepo:
                          ("amount_paid", "INTEGER NOT NULL DEFAULT 0"), ("payment_note", "TEXT NOT NULL DEFAULT ''"),
                          ("received_by", "TEXT NOT NULL DEFAULT ''"), ("checked_in_at", "TEXT"), ("checked_out_at", "TEXT"),
                          ("room_numbers", "TEXT NOT NULL DEFAULT ''"), ("cancel_reason", "TEXT NOT NULL DEFAULT ''"),
-                         ("group_id", "TEXT NOT NULL DEFAULT ''")):
+                         ("group_id", "TEXT NOT NULL DEFAULT ''"), ("advance_pct", "INTEGER NOT NULL DEFAULT 0")):
             if col not in have:  # databases created before payment details were stored
                 self._db.execute(f"ALTER TABLE bookings ADD COLUMN {col} {ddl}")
         if "wamid" not in {r["name"] for r in self._db.execute("PRAGMA table_info(chat)")}:
             self._db.execute("ALTER TABLE chat ADD COLUMN wamid TEXT NOT NULL DEFAULT ''")
         self._db.execute("CREATE INDEX IF NOT EXISTS chat_wamid ON chat(wamid)")
+        if "phone" not in {r["name"] for r in self._db.execute("PRAGMA table_info(package_bookings)")}:
+            self._db.execute("ALTER TABLE package_bookings ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+        # At most one open (held or paid) package booking per guest, stay and dates: the database refuses a second one,
+        # whatever process asks.
+        self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS package_open_once ON package_bookings "
+                         "(property_id, phone, stay_id, check_in, check_out) WHERE status IN ('hold', 'paid')")
         self._share_room_type_photos()
 
     def _share_room_type_photos(self) -> None:
@@ -338,6 +408,156 @@ class ResortRepo:
                 counts[table] = db.execute(f"DELETE FROM {table} WHERE phone = ?", (phone,)).rowcount
         return counts
 
+    # ------------------------------------------------------------------ package bookings (Kanthalloor, per person)
+
+    def get_package_booking(self, booking_id: str) -> dict[str, Any] | None:
+        rows = self._all("SELECT data FROM package_bookings WHERE id=?", (booking_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_package_bookings(self, property_id: str) -> list[dict[str, Any]]:
+        return [json.loads(r["data"]) for r in self._all(
+            "SELECT data FROM package_bookings WHERE property_id=? ORDER BY check_in DESC, id", (property_id,))]
+
+    def _put_package(self, db: sqlite3.Connection, pb: dict[str, Any]) -> None:
+        # An upsert on the id only: a conflicting write on another booking raises instead of replacing it.
+        db.execute("INSERT INTO package_bookings (id, property_id, phone, stay_id, status, check_in, check_out, data) "
+                   "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET property_id=excluded.property_id, "
+                   "phone=excluded.phone, stay_id=excluded.stay_id, status=excluded.status, check_in=excluded.check_in, "
+                   "check_out=excluded.check_out, data=excluded.data",
+                   (pb["id"], pb["property_id"], pb.get("phone", ""), pb["stay_id"], pb["status"], pb["check_in"],
+                    pb["check_out"], json.dumps(pb, ensure_ascii=False)))
+
+    def find_open_package(self, property_id: str, phone: str, stay_id: str, check_in: str, check_out: str) -> dict[str, Any] | None:
+        """The guest's newest package booking for these exact dates that is not cancelled (so it is renewed, not doubled)."""
+        rows = self._all("SELECT data FROM package_bookings WHERE property_id=? AND phone=? AND stay_id=? AND check_in=? "
+                         "AND check_out=? AND status != 'cancelled' ORDER BY rowid DESC LIMIT 1",
+                         (property_id, phone, stay_id, check_in, check_out))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def _held_leases(self) -> list[Lease]:
+        if not hasattr(self._tls, "held"):
+            self._tls.held = []
+        return self._tls.held
+
+    def guard(self) -> None:
+        """Before any package mutation or payment call: every lease this thread holds must still be ours. A lost lease
+        raises LeaseLost, so nothing is written and no link is made or closed."""
+        for held in self._held_leases():
+            held.check()
+
+    @contextmanager
+    def lease(self, key: str, *, wait_s: float = 0.0, ttl_s: int = LEASE_TTL,
+              heartbeat_s: float | None = None) -> Iterator[Lease]:
+        """A cross-process lock kept in the database, with a heartbeat: while the block runs, a background thread extends
+        the lease every `heartbeat_s` (default: a third of ttl_s). Waits up to `wait_s` seconds, then raises LeaseBusy. If
+        the heartbeat cannot extend it (another owner took it, or the database failed), the lease is marked lost and every
+        later guard() raises LeaseLost."""
+        token, deadline = secrets.token_hex(8), time.monotonic() + wait_s
+        while not self._take_lease(key, token, ttl_s):
+            if time.monotonic() >= deadline:
+                raise LeaseBusy(key)
+            time.sleep(0.05)
+        held = Lease(self, key, token, ttl_s)
+        stop = threading.Event()
+        interval = heartbeat_s if heartbeat_s is not None else ttl_s / 3
+
+        def beat_loop() -> None:
+            while not stop.wait(interval):
+                try:
+                    if not held.beat():
+                        return
+                except Exception:  # a database error: the lease may lapse, so the holder must stop
+                    log.exception("Lease heartbeat failed for %s", key)
+                    held.lost = True
+                    return
+
+        beater = threading.Thread(target=beat_loop, name=f"lease-{key}", daemon=True)
+        beater.start()
+        self._held_leases().append(held)
+        try:
+            yield held
+        finally:
+            self._held_leases().remove(held)
+            stop.set()
+            beater.join(timeout=5)
+            held.release()
+
+    def _take_lease(self, key: str, token: str, ttl_s: int) -> bool:
+        now = _now()
+        with self._tx() as db:
+            row = db.execute("SELECT expires_at FROM package_leases WHERE key=?", (key,)).fetchone()
+            if row is not None and row["expires_at"] > now.isoformat():
+                return False
+            db.execute("INSERT OR REPLACE INTO package_leases (key, token, expires_at) VALUES (?,?,?)",
+                       (key, token, (now + timedelta(seconds=ttl_s)).isoformat()))
+            return True
+
+    def add_package_alert(self, property_id: str, booking_id: str, status: str, detail: str, text: str,
+                          at: datetime) -> None:
+        with self._tx() as db:
+            db.execute("INSERT INTO package_alerts (property_id, booking_id, status, detail, text, at) VALUES (?,?,?,?,?,?)",
+                       (property_id, booking_id, status, detail[:300], text[:1000], at.isoformat()))
+
+    def list_package_alerts(self, property_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        return [dict(r) for r in self._all("SELECT * FROM package_alerts WHERE property_id=? ORDER BY id DESC LIMIT ?",
+                                           (property_id, limit))]
+
+    def save_package_booking(self, pb: dict[str, Any]) -> None:
+        self.guard()
+        with self._tx() as db:
+            self._put_package(db, pb)
+
+    def reserve_package(self, pb: dict[str, Any], now: datetime, stock: int, lo: int, hi: int, stay_name: str) -> None:
+        """Hold units of one stay for a package booking. One transaction (BEGIN IMMEDIATE): two guests can never get the
+        same unit. A unit is busy when a paid booking or a live hold of the same stay overlaps the stay on any night.
+        Sets pb['units'] and pb['occupancy']. SoldOut when the group does not fit the free units."""
+        from app.resort import packages
+        self.guard()
+        with self._tx() as db:
+            rows = db.execute("SELECT data, status FROM package_bookings WHERE property_id=? AND stay_id=? "
+                              "AND check_in < ? AND check_out > ? AND id != ?",
+                              (pb["property_id"], pb["stay_id"], pb["check_out"], pb["check_in"], pb["id"])).fetchall()
+            taken: set[str] = set()
+            for r in rows:
+                other = json.loads(r["data"])
+                live = r["status"] == "paid" or (r["status"] == "hold" and _dt(other.get("hold_expires_at")) is not None
+                                                 and _dt(other["hold_expires_at"]) > now)
+                if live:
+                    taken.update(other.get("units") or [])
+            free = [label for label in (f"{stay_name} {i}" for i in range(1, stock + 1)) if label not in taken]
+            try:
+                occupancy = packages.allocate(pb["adults"], len(free), lo, hi)
+            except packages.PackageError as exc:
+                raise SoldOut(str(exc)) from None
+            pb["units"], pb["occupancy"] = free[:len(occupancy)], occupancy
+            try:
+                self._put_package(db, pb)
+            except sqlite3.IntegrityError as exc:  # the unique index: an open booking for these dates already exists
+                raise DuplicatePackageBooking(str(exc)) from None
+
+    def package_holds_due(self, now: datetime) -> list[str]:
+        """Ids of package holds whose time has run out (checked again under each booking's lease before expiring)."""
+        due = []
+        for r in self._all("SELECT data FROM package_bookings WHERE status='hold'"):
+            pb = json.loads(r["data"])
+            if _dt(pb.get("hold_expires_at")) is not None and _dt(pb["hold_expires_at"]) <= now:
+                due.append(pb["id"])
+        return due
+
+    def expire_package_hold(self, booking_id: str, now: datetime) -> dict[str, Any] | None:
+        """Status 'expired' (units free again, the booking kept) only if it is still a hold whose time ran out."""
+        self.guard()
+        with self._tx() as db:
+            row = db.execute("SELECT data FROM package_bookings WHERE id=? AND status='hold'", (booking_id,)).fetchone()
+            if row is None:
+                return None
+            pb = json.loads(row["data"])
+            if _dt(pb.get("hold_expires_at")) is None or _dt(pb["hold_expires_at"]) > now:
+                return None
+            pb["status"], pb["updated_at"] = "expired", now.isoformat()
+            self._put_package(db, pb)
+            return pb
+
     def create_holds(self, parts: list[Booking], now: datetime, replace_own: bool = False) -> list[Booking]:
         """One stay over several room types (1 Basic + 1 Standard): all parts are held together or none (SoldOut).
         Every part gets group_id = the first part's id."""
@@ -381,13 +601,14 @@ class ResortRepo:
             "INSERT INTO bookings(id, property_id, room_type_id, guest_phone, guest_name, language, check_in, "
             "check_out, adults, children, rooms, total, advance, status, created_at, hold_expires_at, paid_at, "
             "payment_link_id, payment_link_url, razorpay_payment_id, notes, payment_method, payment_ref, amount_paid, "
-            "payment_note, received_by, checked_in_at, checked_out_at, room_numbers, cancel_reason, group_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "payment_note, received_by, checked_in_at, checked_out_at, room_numbers, cancel_reason, group_id, advance_pct) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (b.id, b.property_id, b.room_type_id, b.guest_phone, b.guest_name, b.language, b.check_in.isoformat(),
              b.check_out.isoformat(), b.adults, b.children, b.rooms, b.total, b.advance, b.status,
              _iso(b.created_at), _iso(b.hold_expires_at), _iso(b.paid_at), b.payment_link_id, b.payment_link_url,
              b.razorpay_payment_id, b.notes, b.payment_method, b.payment_ref, b.amount_paid, b.payment_note,
-             b.received_by, _iso(b.checked_in_at), _iso(b.checked_out_at), b.room_numbers, b.cancel_reason, b.group_id))
+             b.received_by, _iso(b.checked_in_at), _iso(b.checked_out_at), b.room_numbers, b.cancel_reason, b.group_id,
+             b.advance_pct))
 
     def save_booking(self, b: Booking) -> Booking:
         """Update an existing booking (status, payment ids, notes...). A paid booking with no rooms yet gets the

@@ -76,7 +76,8 @@ def seed_demo(repo: ResortRepo, now: datetime) -> dict[str, int]:
         q = av.quote(prop, rt, repo.list_rate_rules(rt.id), ci, co, rooms)
         created = now - timedelta(days=max(3, 20 - start // 2) if start < 0 else 2 + i % 5, hours=i * 3)
         b = Booking(prop.id, rt.id, phone, ci, co, adults, children, rooms, q.total, q.advance, created,
-                    status="hold", guest_name=name, hold_expires_at=now + timedelta(hours=6), notes="Demo booking")
+                    status="hold", guest_name=name, hold_expires_at=now + timedelta(hours=6), notes="Demo booking",
+                    advance_pct=q.advance_pct)
         if method and state not in ("hold", "expired"):
             full = state == "checked_out"
             apply_payment(b, method=method, amount=q.total if full else q.advance,

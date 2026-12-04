@@ -83,10 +83,13 @@
   {{ field("Early check-in from", "early_checkin_time", p.early_checkin_time, "time", "Leave empty if not offered") }}
   {{ field("Early check-in charge (per room, ₹)", "early_checkin_rate", p.early_checkin_rate, "number", attrs='min="0"') }}
 </div>
-<label class="check toggle"><input type="checkbox" name="active" role="switch" {{ 'checked' if p.active }}><span class="on">Active</span><span class="off">Inactive</span></label></section>
+<label class="check toggle"><input type="checkbox" name="active" role="switch" {{ 'checked' if p.active }}><span class="on">Active</span><span class="off">Inactive</span></label>
+<label class="check toggle"><input type="checkbox" name="pricing" value="per_person" role="switch" {{ 'checked' if p.pricing == 'per_person' }}><span class="on">Priced per person (packages, no rooms)</span><span class="off">Priced per room</span></label>
+{% if not is_new and p.pricing == 'per_person' %}<p><a class="btn primary" href="{{ BASE }}/properties/{{ p.id }}/packages">Manage packages, rates, stock, BBQ and photos</a> <a class="btn" href="{{ BASE }}/properties/{{ p.id }}/package-bookings">Package bookings and stock</a></p>{% endif %}</section>
 
 <section class="card" id="payment"><h3>Payment and cancellation</h3><div class="cols">
-  {{ field("Advance to pay online (%)", "advance_pct", p.advance_pct, "number", attrs='min="1" max="100"') }}
+  {{ field("Package advance to pay online (%)", "advance_pct", p.advance_pct, "number", "Kanthalloor package bookings only. Room types set their own advance under Rooms and rates.", attrs='min="1" max="100"') }}
+  {{ field("Package payment link time (minutes)", "package_link_minutes", p.package_link_minutes if p.package_link_minutes is not none else '', "number", "Package holds and links end after this many minutes. Empty = package payment links are refused.", attrs='min="1" max="60"') }}
   {{ field("GST (%)", "gst_pct", p.gst_pct, "number", "Prices already include it. It is split into CGST and SGST on the invoice.", attrs='min="0" max="40"') }}
   {{ field("GSTIN", "gstin", p.gstin, "text", "Shown on invoices", attrs='maxlength="20"') }}
   {{ field("Extra bed (per bed per night, ₹)", "extra_bed_rate", p.extra_bed_rate, "number", "0 = no extra beds", attrs='min="0"') }}

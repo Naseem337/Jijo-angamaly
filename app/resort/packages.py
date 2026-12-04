@@ -1,0 +1,488 @@
+"""Per-person packages (Kanthalloor): packages with a duration (1 Night / 2 Days, 2 Nights / 3 Days), an itinerary, food
+and inclusions, and stay types (A-Frame, Tent). Everything is configured in the dashboard and stored on the property
+(Property.packages): content, the per-person rate for each package and stay (the rate already includes the stay), each
+stay's inventory and occupancy, and the BBQ rate and limit. Nothing here is a business value: a missing value stops the
+booking (PackageError) instead of falling back to a default.
+
+Pricing: total = configured per-person rate x adults, plus the optional BBQ (kg x configured rate, only when the guest asks).
+Advance = the property's advance percentage of the total, rounded as the room pricing rounds it. No tax is added.
+Nothing here talks to WhatsApp or the database.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import date
+from typing import Any
+
+NIGHTS = (1, 2)
+FIELD_TYPES = ("text", "number", "price", "image", "document")
+MAX_SEND_PHOTOS = 3  # per package or stay, per message
+
+
+class PackageError(ValueError):
+    """Configuration or capacity that stops a package booking. The text is for the team; the guest is never given a guess."""
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}-{secrets.token_hex(3)}"
+
+
+def empty_doc() -> dict[str, Any]:
+    return {"packages": [], "stays": [], "sections": [], "bbq": {}}
+
+
+def doc_of(prop: Any) -> dict[str, Any]:
+    """A copy of the property's package content (lists in display order). Missing keys are empty."""
+    raw = prop.packages or {}
+    doc = empty_doc()
+    for key in ("packages", "stays", "sections"):
+        doc[key] = [dict(x) for x in (raw.get(key) or []) if isinstance(x, dict)]
+    doc["bbq"] = dict(raw.get("bbq") or {})
+    return doc
+
+
+def _text(form: Any, key: str, limit: int = 400) -> str:
+    return str(form.get(key, "") or "").strip()[:limit]
+
+
+def _lines(form: Any, key: str, limit: int = 20) -> list[str]:
+    return [s.strip()[:300] for s in str(form.get(key, "") or "").splitlines() if s.strip()][:limit]
+
+
+def _opt(form: Any, key: str, lo: int = 0, hi: int = 1_000_000) -> int | None:
+    """A whole number from the form, or None when the owner left it blank (= not configured)."""
+    raw = str(form.get(key, "") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{key.replace('_', ' ')} must be a whole number.") from None
+    if not lo <= value <= hi:
+        raise ValueError(f"{key.replace('_', ' ')} must be between {lo} and {hi}.")
+    return value
+
+
+def _whole(form: Any, key: str, lo: int = 0, hi: int = 1_000_000) -> int:
+    """Only for move steps (order changes, no business value): blank means no move."""
+    value = _opt(form, key, lo, hi)
+    return 0 if value is None else value
+
+
+def _required(form: Any, key: str, lo: int = 0, hi: int = 1_000_000) -> int:
+    """A whole number the owner must enter: blank or out of range is a validation error, never a silent 0."""
+    value = _opt(form, key, lo, hi)
+    if value is None:
+        raise ValueError(f"{key.replace('_', ' ')} is required.")
+    return value
+
+
+def _find(items: list[dict[str, Any]], item_id: str) -> dict[str, Any]:
+    for item in items:
+        if item["id"] == item_id:
+            return item
+    raise ValueError("That item no longer exists. Reload the page and try again.")
+
+
+def _move(items: list[dict[str, Any]], item_id: str, step: int) -> None:
+    i = next((n for n, x in enumerate(items) if x["id"] == item_id), None)
+    if i is None:
+        raise ValueError("That item no longer exists. Reload the page and try again.")
+    j = i + (1 if step > 0 else -1)
+    if 0 <= j < len(items):
+        items[i], items[j] = items[j], items[i]
+
+
+def _move_by_ref(photos: list[dict[str, str]], ref: str, step: int) -> None:
+    i = next((n for n, p in enumerate(photos) if p["ref"] == ref), None)
+    j = (i or 0) + (1 if step > 0 else -1)
+    if i is not None and 0 <= j < len(photos):
+        photos[i], photos[j] = photos[j], photos[i]
+
+
+def _new_package(name: str, nights: int) -> dict[str, Any]:
+    return {"id": new_id("PK"), "name": name, "nights": nights, "description": "", "rates": {}, "enabled": False,
+            "food": "", "inclusions": [], "exclusions": [], "conditions": [], "itinerary": [], "photos": []}
+
+
+def _new_stay(name: str) -> dict[str, Any]:
+    return {"id": new_id("ST"), "name": name, "description": "", "enabled": False, "units": None,
+            "min_adults": None, "max_adults": None, "inclusions": [], "conditions": [], "photos": []}
+
+
+def _new_section(title: str) -> dict[str, Any]:
+    return {"id": new_id("SC"), "title": title, "enabled": True, "fields": []}
+
+
+def _photo_list(item: dict[str, Any]) -> list[dict[str, str]]:
+    return item.setdefault("photos", [])
+
+
+def apply(doc: dict[str, Any], action: str, form: Any, ref: str = "") -> str:
+    """Apply one owner action to the doc (in place). Returns a short message; raises ValueError with the reason."""
+    packages, stays, sections = doc["packages"], doc["stays"], doc["sections"]
+    if action == "pkg_add":
+        name = _text(form, "name", 80)
+        if not name:
+            raise ValueError("A package needs a name.")
+        nights = _required(form, "nights", 1, 2)
+        if nights not in NIGHTS:
+            raise ValueError("A package is 1 night or 2 nights.")
+        packages.append(_new_package(name, nights))
+        return "Package added. It stays off until it is complete and switched on."
+    if action == "pkg_save":
+        pkg = _find(packages, _text(form, "id"))
+        name = _text(form, "name", 80)
+        if not name:
+            raise ValueError("A package needs a name.")
+        rates: dict[str, int] = {}
+        for stay in stays:  # one per-person rate per stay type; blank = not sold with that stay
+            rate = _opt(form, f"rate_{stay['id']}", 0, 10_000_000)
+            if rate:
+                rates[stay["id"]] = rate
+        pkg.update(name=name, nights=_required(form, "nights", 1, 2), description=_text(form, "description", 2000),
+                   rates=rates, food=_text(form, "food", 1000), inclusions=_lines(form, "inclusions"),
+                   exclusions=_lines(form, "exclusions"), conditions=_lines(form, "conditions"),
+                   enabled=str(form.get("enabled")) == "on")
+        return "Package saved."
+    if action == "pkg_copy":
+        src = _find(packages, _text(form, "id"))
+        copy = {**src, "id": new_id("PK"), "name": f"{src['name']} (copy)", "enabled": False, "rates": dict(src["rates"]),
+                "itinerary": [{**d, "id": new_id("DY"), "items": [{**i, "id": new_id("IT")} for i in d["items"]]}
+                              for d in src["itinerary"]],
+                "photos": [dict(p) for p in src["photos"]], "inclusions": list(src["inclusions"]),
+                "exclusions": list(src["exclusions"]), "conditions": list(src["conditions"])}
+        packages.insert(packages.index(src) + 1, copy)
+        return "Package copied (off until it is switched on)."
+    if action == "pkg_delete":
+        doc["packages"] = [p for p in packages if p["id"] != _text(form, "id")]
+        return "Package deleted."
+    if action == "pkg_move":
+        _move(packages, _text(form, "id"), _whole(form, "step", -1, 1))
+        return "Order changed."
+    if action == "day_add":
+        pkg = _find(packages, _text(form, "pkg"))
+        pkg["itinerary"].append({"id": new_id("DY"), "title": _text(form, "title", 120) or f"Day {len(pkg['itinerary']) + 1}",
+                                 "items": []})
+        return "Day added."
+    if action in ("day_save", "day_delete", "day_move", "item_add", "item_save", "item_delete", "item_move"):
+        pkg = _find(packages, _text(form, "pkg"))
+        day = _find(pkg["itinerary"], _text(form, "day"))
+        if action == "day_save":
+            day["title"] = _text(form, "title", 120) or day["title"]
+        elif action == "day_delete":
+            pkg["itinerary"] = [d for d in pkg["itinerary"] if d["id"] != day["id"]]
+        elif action == "day_move":
+            _move(pkg["itinerary"], day["id"], _whole(form, "step", -1, 1))
+        elif action == "item_add":
+            name = _text(form, "name", 120)
+            if not name:
+                raise ValueError("An activity needs a name.")
+            day["items"].append({"id": new_id("IT"), "name": name, "description": _text(form, "description", 600)})
+        else:
+            item = _find(day["items"], _text(form, "item"))
+            if action == "item_save":
+                item.update(name=_text(form, "name", 120) or item["name"], description=_text(form, "description", 600))
+            elif action == "item_delete":
+                day["items"] = [i for i in day["items"] if i["id"] != item["id"]]
+            else:
+                _move(day["items"], item["id"], _whole(form, "step", -1, 1))
+        return "Itinerary updated."
+    if action == "stay_add":
+        name = _text(form, "name", 80)
+        if not name:
+            raise ValueError("A stay type needs a name.")
+        stays.append(_new_stay(name))
+        return "Stay type added. It stays off until its inventory and occupancy are set and it is switched on."
+    if action == "stay_save":
+        stay = _find(stays, _text(form, "id"))
+        name = _text(form, "name", 80)
+        if not name:
+            raise ValueError("A stay type needs a name.")
+        units = _opt(form, "units", 0, 10_000)
+        lo, hi = _opt(form, "min_adults", 1, 100), _opt(form, "max_adults", 1, 100)
+        if lo is not None and hi is not None and hi < lo:
+            raise ValueError("Maximum adults per unit cannot be less than the minimum.")
+        stay.update(name=name, description=_text(form, "description", 2000), units=units, min_adults=lo, max_adults=hi,
+                    inclusions=_lines(form, "inclusions"), conditions=_lines(form, "conditions"),
+                    enabled=str(form.get("enabled")) == "on")
+        return "Stay type saved."
+    if action == "stay_delete":
+        doc["stays"] = [s for s in stays if s["id"] != _text(form, "id")]
+        return "Stay type deleted."
+    if action == "stay_move":
+        _move(stays, _text(form, "id"), _whole(form, "step", -1, 1))
+        return "Order changed."
+    if action == "bbq_save":
+        rate = _opt(form, "rate_per_kg", 1, 10_000_000)
+        limit = _opt(form, "max_kg", 1, 1000)
+        if (rate is None) != (limit is None):  # BBQ needs both, or neither (= switched off); half a setting is an error
+            raise ValueError("Enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
+        doc["bbq"] = {"rate_per_kg": rate, "max_kg": limit}
+        return "BBQ settings saved."
+    if action in ("photo_add", "photo_save", "photo_delete", "photo_move"):
+        owner = _find(packages if _text(form, "target") == "pkg" else stays, _text(form, "id"))
+        photos = _photo_list(owner)
+        if action == "photo_add":
+            if not ref:
+                raise ValueError("Choose a photo to upload.")
+            photos.append({"ref": ref, "caption": _text(form, "caption", 200)})
+            return "Photo added."
+        photo_ref = _text(form, "ref")
+        if photo_ref not in [p["ref"] for p in photos]:
+            raise ValueError("That photo no longer exists. Reload the page and try again.")
+        if action == "photo_save":
+            next(p for p in photos if p["ref"] == photo_ref)["caption"] = _text(form, "caption", 200)
+            return "Caption saved."
+        if action == "photo_delete":
+            owner["photos"] = [p for p in photos if p["ref"] != photo_ref]
+            return "Photo removed."
+        _move_by_ref(photos, photo_ref, _whole(form, "step", -1, 1))
+        return "Photo order changed."
+    if action == "sec_add":
+        title = _text(form, "title", 80)
+        if not title:
+            raise ValueError("A section needs a title.")
+        sections.append(_new_section(title))
+        return "Section added."
+    if action == "sec_save":
+        sec = _find(sections, _text(form, "id"))
+        sec.update(title=_text(form, "title", 80) or sec["title"], enabled=str(form.get("enabled")) == "on")
+        return "Section saved."
+    if action == "sec_delete":
+        doc["sections"] = [s for s in sections if s["id"] != _text(form, "id")]
+        return "Section deleted."
+    if action == "sec_move":
+        _move(sections, _text(form, "id"), _whole(form, "step", -1, 1))
+        return "Order changed."
+    if action in ("field_add", "field_save", "field_delete", "field_move"):
+        sec = _find(sections, _text(form, "sec"))
+        fields = sec["fields"]
+        if action == "field_add":
+            label = _text(form, "label", 80)
+            kind = _text(form, "type", 20)
+            if not label:
+                raise ValueError("A field needs a label.")
+            if kind not in FIELD_TYPES:
+                raise ValueError("The field type must be text, number, price, image or document.")
+            fields.append({"id": new_id("FD"), "label": label, "type": kind, "value": "", "description": "", "enabled": True})
+            return "Field added."
+        item = _find(fields, _text(form, "field"))
+        if action == "field_save":
+            kind = _text(form, "type", 20) or item["type"]
+            if kind not in FIELD_TYPES:
+                raise ValueError("The field type must be text, number, price, image or document.")
+            item.update(label=_text(form, "label", 80) or item["label"], type=kind, description=_text(form, "description", 600),
+                        enabled=str(form.get("enabled")) == "on")
+            if kind in ("number", "price"):
+                item["value"] = _required(form, "value", 0, 10_000_000)
+            elif kind == "image" and ref:
+                item["value"] = ref
+            elif kind != "image":
+                item["value"] = _text(form, "value", 2000)
+            return "Field saved."
+        if action == "field_delete":
+            sec["fields"] = [f for f in fields if f["id"] != item["id"]]
+            return "Field deleted."
+        _move(fields, item["id"], _whole(form, "step", -1, 1))
+        return "Order changed."
+    raise ValueError("Unknown action.")
+
+
+def photo_refs_of(item: dict[str, Any]) -> list[str]:
+    return [p["ref"] for p in item.get("photos", [])][:MAX_SEND_PHOTOS]
+
+
+def all_refs(obj: Any) -> set[str]:
+    """Every uploaded photo reference anywhere in the content (so a removed one's file can be deleted)."""
+    if isinstance(obj, str):
+        return {obj} if obj.startswith("/resort/media/") else set()
+    if isinstance(obj, dict):
+        return set().union(*(all_refs(v) for v in obj.values())) if obj else set()
+    if isinstance(obj, list):
+        return set().union(*(all_refs(v) for v in obj)) if obj else set()
+    return set()
+
+
+# ----------------------------------------------------------------------------- publishing checks
+
+def _capacity_problem(stay: dict[str, Any]) -> str | None:
+    units, lo, hi = stay.get("units"), stay.get("min_adults"), stay.get("max_adults")
+    if not (isinstance(units, int) and units >= 0 and isinstance(lo, int) and lo >= 1 and isinstance(hi, int) and hi >= lo):
+        return f"stay '{stay['name']}': set the units and the minimum and maximum adults per unit"
+    return None
+
+
+def problems_of(doc: dict[str, Any]) -> list[tuple[str, str]]:
+    """(item id, problem) for every enabled item that is not complete. Disabled items are never checked."""
+    out: list[tuple[str, str]] = []
+    seen: dict[int, str] = {}
+    for stay in doc["stays"]:
+        if stay["enabled"]:
+            if (problem := _capacity_problem(stay)):
+                out.append((stay["id"], problem))
+            if not stay["description"]:
+                out.append((stay["id"], f"stay '{stay['name']}': the description is missing"))
+    for pkg in doc["packages"]:
+        if not pkg["enabled"]:
+            continue
+        label = f"package '{pkg['name']}'"
+        if pkg["nights"] not in NIGHTS:
+            out.append((pkg["id"], f"{label}: it must be 1 or 2 nights"))
+        elif pkg["nights"] in seen:
+            out.append((pkg["id"], f"{label}: '{seen[pkg['nights']]}' already has {pkg['nights']} night(s)"))
+        else:
+            seen[pkg["nights"]] = pkg["name"]
+        for stay in enabled_stays(doc):
+            if not _positive(pkg["rates"].get(stay["id"])):
+                out.append((pkg["id"], f"{label}: the rate per person for {stay['name']} is missing"))
+        if not pkg["description"]:
+            out.append((pkg["id"], f"{label}: the description is missing"))
+        if not pkg["itinerary"] or not any(d["items"] for d in pkg["itinerary"]):
+            out.append((pkg["id"], f"{label}: add the itinerary (at least one day with an activity)"))
+    return out
+
+
+def _positive(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+# ----------------------------------------------------------------------------- lookup
+
+def enabled_packages(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return [p for p in doc["packages"] if p["enabled"]]
+
+
+def package_for(doc: dict[str, Any], nights: int) -> dict[str, Any] | None:
+    return next((p for p in enabled_packages(doc) if p["nights"] == nights), None)
+
+
+def nights_offered(doc: dict[str, Any]) -> list[int]:
+    return sorted({p["nights"] for p in enabled_packages(doc)})
+
+
+def enabled_stays(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return [s for s in doc["stays"] if s["enabled"]]
+
+
+def stay_for(doc: dict[str, Any], key: str) -> dict[str, Any] | None:
+    """The enabled stay type with this id, or with this name (any letter case)."""
+    wanted = key.strip().casefold()
+    return next((s for s in enabled_stays(doc) if s["id"].casefold() == wanted or s["name"].casefold() == wanted), None)
+
+
+# ----------------------------------------------------------------------------- capacity, allocation, price
+
+def capacity(stay: dict[str, Any]) -> tuple[int, int, int]:
+    """(units in stock, minimum adults per unit, maximum adults per unit), all set in the dashboard, else PackageError."""
+    problem = _capacity_problem(stay)
+    if problem:
+        raise PackageError(problem)
+    return stay["units"], stay["min_adults"], stay["max_adults"]
+
+
+def allocate(adults: int, units_free: int, lo: int, hi: int) -> list[int]:
+    """Adults per unit: the fewest units that hold the group, each within min and max, spread as evenly as possible.
+    PackageError when the group cannot be placed in the units that are free."""
+    if adults < 1:
+        raise PackageError("no adults")
+    k = -(-adults // hi)  # the fewest units that can hold them
+    if k * lo > adults:
+        raise PackageError(f"{adults} adult(s) cannot fill the units: each needs at least {lo}")
+    if k > units_free:
+        raise PackageError(f"needs {k} unit(s), {units_free} free")
+    base, extra = divmod(adults, k)
+    return [base + (1 if i < extra else 0) for i in range(k)]
+
+
+def rate_for(pkg: dict[str, Any], stay: dict[str, Any]) -> int:
+    rate = pkg["rates"].get(stay["id"])
+    if not _positive(rate):
+        raise PackageError(f"no rate set for {pkg['name']} with {stay['name']}")
+    return rate
+
+
+def bbq_offer(doc: dict[str, Any]) -> tuple[int, int] | None:
+    """(rate per kg, the most kg) when both are set in the dashboard; None = BBQ is not offered."""
+    bbq = doc.get("bbq") or {}
+    rate, limit = bbq.get("rate_per_kg"), bbq.get("max_kg")
+    return (rate, limit) if _positive(rate) and _positive(limit) else None
+
+
+def quote(doc: dict[str, Any], prop: Any, pkg: dict[str, Any], stay: dict[str, Any], adults: int, bbq_kg: int = 0) -> dict[str, Any]:
+    """The whole price, from the saved configuration. Raises PackageError when anything needed is missing or out of range."""
+    rate = rate_for(pkg, stay)
+    units, lo, hi = capacity(stay)
+    allocate(adults, units, lo, hi)  # the group must fit the stock at all (the real check is made when holding)
+    subtotal = rate * adults
+    bbq_amount = 0
+    bbq_rate = None
+    if bbq_kg:
+        offer = bbq_offer(doc)
+        if offer is None:
+            raise PackageError("BBQ is requested but its rate or limit is not configured")
+        bbq_rate, limit = offer
+        if bbq_kg > limit:
+            raise PackageError(f"BBQ is limited to {limit} kg")
+        bbq_amount = bbq_kg * bbq_rate
+    total = subtotal + bbq_amount
+    if not (getattr(prop, "advance_pct_set", False) and isinstance(prop.advance_pct, int) and 1 <= prop.advance_pct <= 100):
+        raise PackageError("the advance percentage has not been saved for this property in the dashboard")
+    pct = prop.advance_pct
+    advance = round(total * pct / 100)
+    return {"rate_pp": rate, "adults": adults, "subtotal": subtotal, "bbq_kg": bbq_kg, "bbq_rate": bbq_rate,
+            "bbq_amount": bbq_amount, "total": total, "advance_pct": pct, "advance": advance, "balance": total - advance}
+
+
+# ----------------------------------------------------------------------------- guest text
+
+def _days(n: int) -> str:
+    return f"{n} {'Night' if n == 1 else 'Nights'} / {n + 1} Days"
+
+
+def _block(lines: list[str], title: str, items: list[str]) -> None:
+    if items:
+        lines += ["", f"*{title}*"] + [f"- {x}" for x in items]
+
+
+def package_text(pkg: dict[str, Any]) -> str:
+    """What the guest reads about a package: description, itinerary, food and inclusions (the owner's own words)."""
+    lines = [f"*{pkg['name']}* ({_days(pkg['nights'])})", "", pkg["description"]]
+    if pkg["itinerary"]:
+        lines += ["", "*Itinerary*"]
+        for n, day in enumerate(pkg["itinerary"], 1):
+            lines.append(f"Day {n}: {day['title']}")
+            for item in day["items"]:
+                lines.append(f"- {item['name']}" + (f": {item['description']}" if item["description"] else ""))
+    if pkg["food"]:
+        lines += ["", "*Food*", pkg["food"]]
+    _block(lines, "Included", pkg["inclusions"])
+    _block(lines, "Not included", pkg["exclusions"])
+    _block(lines, "Conditions", pkg["conditions"])
+    return "\n".join(lines)
+
+
+def stay_text(stay: dict[str, Any]) -> str:
+    lines = [f"*{stay['name']}*", "", stay["description"]]
+    _block(lines, "Included", stay["inclusions"])
+    _block(lines, "Conditions", stay["conditions"])
+    return "\n".join(lines)
+
+
+def summary_text(pkg: dict[str, Any], stay: dict[str, Any], q: dict[str, Any], check_in: date, check_out: date) -> str:
+    """The enquiry summary. Every amount comes from quote(); the AI never adds one."""
+    lines = [
+        "Following are the details of your enquiry,", "",
+        f"Check in - {check_in:%d %b %Y}", f"Check out - {check_out:%d %b %Y}",
+        f"Duration - {_days(pkg['nights'])}",
+        f"{q['adults']} Adult{'s' if q['adults'] != 1 else ''} (above 6 years)",
+        f"Package - {pkg['name']}", f"Stay - {stay['name']}",
+        f"Per person - {q['rate_pp']:,}", f"Package total - {q['subtotal']:,} ({q['adults']} x {q['rate_pp']:,})",
+    ]
+    if q["bbq_kg"]:
+        lines.append(f"BBQ - {q['bbq_kg']} kg x {q['bbq_rate']:,}/kg = {q['bbq_amount']:,}")
+    lines += [f"Total - {q['total']:,}", f"Advance ({q['advance_pct']}%) - {q['advance']:,}",
+              f"Balance at check-in - {q['balance']:,}", "",
+              "Please reply to confirm, and we will send the payment link."]
+    return "\n".join(lines)

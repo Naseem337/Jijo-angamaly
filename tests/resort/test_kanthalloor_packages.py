@@ -1,0 +1,204 @@
+"""Kanthalloor package bookings: the advance percentage and BBQ settings, missing configuration, and normal booking behaviour.
+
+Payments use the MOCK provider of the test world (MockPayments): no real Razorpay call is made."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date, timedelta
+
+import pytest
+
+from app.resort import package_booking, packages
+from app.resort.agent.outbox import bot_outbox
+from app.resort.agent.tools import AgentTools
+from app.resort.db import SoldOut
+from app.resort.models import PER_PERSON, ChatMessage
+from app.resort.payments import PaymentEvent
+from razorpay_fake import FakeRazorpay
+from test_bot import GUEST, world  # noqa: F401  (fixture)
+
+CI, CO = date(2026, 11, 10), date(2026, 11, 12)  # 2 nights
+ONE_NIGHT = date(2026, 11, 11)
+
+
+def call(w, name, args=None, said=""):
+    if said:
+        w.repo.add_chat(ChatMessage(GUEST, "in", said, w.clock.now(), "text"))
+    box = bot_outbox(w.bot, GUEST, dry_run=False)
+    tools = AgentTools(w.bot, GUEST, box, guest_text=said or None)
+    result = tools.call(name, {"language": "en", **(args or {})})
+    box.flush()
+    return result, [(i.key, i.text or "", list(i.refs)) for i in box.sent if i.kind != "marker"]
+
+
+def setup(w, *, advance: int = 50, bbq: tuple[str, str] | None = ("900", "10")) -> dict:
+    """Kanthalloor as the dashboard stores it: Tent (15 units, 1-3 adults), A-Frame (3 units, 2-3 adults), the four rates,
+    the advance SAVED at `advance` %, and BBQ only if `bbq` = (rate per kg, limit) was saved."""
+    doc = packages.empty_doc()
+    for name, units, lo, hi in (("Tent", 15, 1, 3), ("A-Frame", 3, 2, 3)):
+        packages.apply(doc, "stay_add", {"name": name})
+        st = doc["stays"][-1]
+        packages.apply(doc, "stay_save", {"id": st["id"], "name": name, "units": str(units), "min_adults": str(lo),
+                                          "max_adults": str(hi), "description": f"{name} stay", "enabled": "on"})
+    rates = {1: {"Tent": "1500", "A-Frame": "2000"}, 2: {"Tent": "3400", "A-Frame": "3800"}}
+    for n in (1, 2):
+        packages.apply(doc, "pkg_add", {"name": f"Package {n}N", "nights": str(n)})
+        pkg = doc["packages"][-1]
+        form = {"id": pkg["id"], "name": pkg["name"], "nights": str(n), "description": "Hills", "food": "Breakfast",
+                "enabled": "on", **{f"rate_{st['id']}": rates[n][st["name"]] for st in doc["stays"]}}
+        packages.apply(doc, "pkg_save", form)
+        packages.apply(doc, "day_add", {"pkg": pkg["id"], "title": "Arrival"})
+        packages.apply(doc, "item_add", {"pkg": pkg["id"], "day": pkg["itinerary"][-1]["id"], "name": "Tea walk"})
+    if bbq:
+        packages.apply(doc, "bbq_save", {"rate_per_kg": bbq[0], "max_kg": bbq[1]})
+    w.repo.save_property(replace(w.p2, pricing=PER_PERSON, packages=doc, advance_pct=advance, advance_pct_set=True,
+                                 package_link_minutes=9))  # the owner's saved link time (the test value)
+    return doc
+
+
+def prop(w):
+    return w.repo.get_property(w.p2.id)
+
+
+def book(w, stay_name: str, ci: date = CI, co: date = CO, *, adults: int = 2, bbq_kg: int = 0,
+         phone: str = GUEST, name: str = "Asha"):
+    p = prop(w)
+    doc = packages.doc_of(p)
+    return package_booking.create(w.bot, p, packages.package_for(doc, (co - ci).days), packages.stay_for(doc, stay_name),
+                                  phone=phone, guest_name=name, check_in=ci, check_out=co, adults=adults,
+                                  bbq_kg=bbq_kg, now=w.clock.now())
+
+
+def quote(w, nights: int, stay_name: str, adults: int = 2, bbq_kg: int = 0, p=None):
+    p = p or prop(w)
+    doc = packages.doc_of(p)
+    return packages.quote(doc, p, packages.package_for(doc, nights), packages.stay_for(doc, stay_name), adults, bbq_kg)
+
+
+# ----------------------------------------------------------------------------- 1-2: the advance setting
+
+def test_the_advance_must_be_saved_and_then_every_new_booking_uses_the_saved_percentage(world):
+    w = world
+    setup(w, advance=50)
+    q = quote(w, 2, "Tent")  # 2 nights, 2 adults x 3,400 = 6,800
+    assert (q["total"], q["advance"], q["balance"]) == (6800, 3400, 3400)
+    unsaved = replace(prop(w), advance_pct_set=False)  # never saved in the dashboard: no implicit default is used
+    with pytest.raises(packages.PackageError):
+        quote(w, 2, "Tent", p=unsaved)
+    w.repo.save_property(replace(prop(w), advance_pct=30))  # the owner saves 30 %
+    before = book(w, "Tent")
+    w.repo.save_property(replace(prop(w), advance_pct=40))  # the owner changes it again
+    after = book(w, "Tent", phone="+919000000002")
+    assert before["advance"] == 2040 and after["advance"] == 2720  # 30 % of 6,800, then 40 %
+    assert w.repo.get_package_booking(before["id"])["advance"] == 2040  # the existing booking keeps its snapshot
+
+
+# ----------------------------------------------------------------------------- 3-5: BBQ off, on, and refused values
+
+def test_bbq_is_off_without_a_saved_limit_and_never_charged(world):
+    w = world
+    setup(w, bbq=None)  # no rate, no limit saved
+    assert packages.bbq_offer(packages.doc_of(prop(w))) is None
+    with pytest.raises(packages.PackageError):
+        quote(w, 2, "Tent", bbq_kg=2)  # BBQ asked for: refused, never priced
+    assert quote(w, 2, "Tent")["total"] == 6800  # without BBQ the price has no BBQ line
+    with pytest.raises(ValueError):  # a rate but no limit is refused (both are needed, or neither)
+        setup(w, bbq=("900", ""))
+
+
+def test_bbq_turns_on_only_when_a_valid_limit_is_saved_and_invalid_values_are_refused(world):
+    w = world
+    doc = setup(w, bbq=None)
+    for bad in ("0", "-3", "abc"):
+        with pytest.raises(ValueError):
+            packages.apply(doc, "bbq_save", {"rate_per_kg": "900", "max_kg": bad})
+    packages.apply(doc, "bbq_save", {"rate_per_kg": "900", "max_kg": "10"})
+    assert packages.bbq_offer(doc) == (900, 10)
+    q = packages.quote(doc, prop(w), packages.package_for(doc, 2), packages.stay_for(doc, "Tent"), 2, bbq_kg=2)
+    assert (q["bbq_amount"], q["total"]) == (1800, 8600)
+    with pytest.raises(packages.PackageError):
+        packages.quote(doc, prop(w), packages.package_for(doc, 2), packages.stay_for(doc, "Tent"), 2, bbq_kg=11)
+
+
+def test_the_agent_never_offers_or_adds_bbq_while_it_is_off(world):
+    w = world
+    setup(w, bbq=None)
+    res, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
+                                           "adults": 2, "stay_type": "Tent", "bbq_kg": 3},
+                     said="Kanthalloor 10 nov to 12 nov 2 persons tent bbq 3 kg")
+    assert res["facts"]["bbq_offered"] is False and res["facts"]["bbq_kg"] == 0
+    assert res["facts"]["total"] == 6800
+    assert not any("BBQ" in text for _, text, _ in sent)
+
+
+# ----------------------------------------------------------------------------- 6: missing configuration
+
+def test_missing_stock_or_rate_refuses_the_booking_and_stores_nothing(world):
+    w = world
+    doc = setup(w)
+    stay = packages.stay_for(doc, "A-Frame")
+    stay["units"] = None  # the owner has not entered the A-Frame stock
+    w.repo.save_property(replace(prop(w), packages=doc))
+    with pytest.raises(packages.PackageError):
+        book(w, "A-Frame")
+    assert w.repo.list_package_bookings(w.p2.id) == []
+
+
+# ----------------------------------------------------------------------------- 7: allocation rules
+
+def test_tent_and_aframe_allocation_respects_min_max_and_stock(world):  # noqa: ARG001 (pure rules)
+    assert packages.allocate(1, 15, 1, 3) == [1]
+    assert packages.allocate(4, 15, 1, 3) == [2, 2]
+    assert packages.allocate(45, 15, 1, 3) == [3] * 15
+    with pytest.raises(packages.PackageError):
+        packages.allocate(46, 15, 1, 3)
+    with pytest.raises(packages.PackageError):
+        packages.allocate(1, 3, 2, 3)  # an A-Frame needs at least 2 adults
+    assert packages.allocate(7, 3, 2, 3) == [3, 2, 2]
+    with pytest.raises(packages.PackageError):
+        packages.allocate(10, 3, 2, 3)  # 4 A-Frames needed, 3 in stock
+
+
+# ----------------------------------------------------------------------------- 8-10: normal booking behaviour
+
+def test_a_normal_package_booking_overlap_and_expired_hold_release_its_units(world):
+    w = world
+    setup(w)
+    for i in range(3):
+        book(w, "A-Frame", phone=f"+9190000000{i}")
+    with pytest.raises(SoldOut):
+        book(w, "A-Frame", phone="+919000000009")  # all 3 A-Frames are held for the night
+    book(w, "A-Frame", CO, date(2026, 11, 13), phone="+919000000008")  # checkout day shares no night
+    later = w.clock.now() + timedelta(minutes=w.bot.config.hold_minutes + 1)
+    assert package_booking.release_holds(w.bot, later) == 4
+    assert book(w, "A-Frame", phone="+919000000009")["status"] == "hold"
+
+
+def test_the_mock_payment_link_is_tied_to_the_booking_and_a_verified_payment_confirms_it_once(world):
+    w = world
+    setup(w)
+    fake = FakeRazorpay()
+    w.bot.payments = fake.provider()  # the real client, against the fake API: no mock link
+    now = w.clock.now()
+    pb = package_booking.start_payment(w.bot, prop(w), book(w, "A-Frame", ONE_NIGHT, adults=3), now)  # 3 x 2,000 = 6,000
+    link = fake.created[-1]
+    assert link["reference_id"] == pb["id"] and link["amount"] == pb["advance"] * 100 == 300000
+    assert pb["payment_link_id"] == link["id"]
+    assert package_booking.handle_event(w.bot, PaymentEvent("paid", link["id"], pb["id"], "p1", 1000), now) == "amount mismatch"
+    assert w.repo.get_package_booking(pb["id"])["status"] == "hold"
+    paid = PaymentEvent("paid", link["id"], pb["id"], "p1", 3000)
+    assert package_booking.handle_event(w.bot, paid, now) == "paid"
+    assert package_booking.handle_event(w.bot, paid, now) == "already paid"
+    assert w.repo.get_package_booking(pb["id"])["status"] == "paid"
+
+
+def test_kanthalloor_asks_no_rooms_while_the_room_workflow_of_pozhiyoram_is_unchanged(world):
+    w = world
+    setup(w)
+    res, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-11",
+                                           "adults": 2}, said="Kanthalloor 10 nov to 11 nov 2 persons")
+    assert res["next_step"] == "ask_stay" and not any("How many rooms" in t for _, t, _ in sent)
+    res, sent = call(w, "update_enquiry", {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12",
+                                           "adults": 2}, said="Alleppey 10 nov to 12 nov 2 persons")
+    assert res["next_step"] == "ask_rooms" and any("How many rooms would you need?" in t for _, t, _ in sent)
