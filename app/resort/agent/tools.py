@@ -32,8 +32,10 @@ from app.resort.agent.mobile import check as check_mobile
 from app.resort.agent.script import to_latin
 from app.resort.chat import _Turn, _count_name, _money, close_word, display_phone, latin_places
 from app.resort.i18n import status_name, t
-from app.resort.db import SoldOut
-from app.resort.models import Property, RoomType
+from app.resort.db import DuplicatePackageBooking, LeaseBusy, SoldOut
+from app.core.phone import try_normalize_phone
+from app.resort import package_booking, packages
+from app.resort.models import PER_PERSON, Property, RoomType
 from app.resort.payments import PaymentError
 from app.resort.refunds import cancellation_terms
 
@@ -98,6 +100,10 @@ TOOL_SCHEMAS = [
             "check_in": DATE_FIELD,
             "check_out": DATE_FIELD,
             "nights": {"type": "integer", "description": "instead of check_out"},
+            "stay_type": {"type": "string", "description": "per-person resorts only (no rooms): the stay the guest picked, "
+                                                         "'A-Frame' or 'Tent' as the resort lists them"},
+            "bbq_kg": {"type": "integer", "description": "per-person resorts only: BBQ kilos ONLY if the guest asked for BBQ; "
+                                                       "never guess it"},
             "adults": {"type": "integer", "description": "adults above 6 years. Others coming WITH the guest: count the "
                        "guest too ('2 people with me', 'me and 2 friends', 'എന്റെ കൂടെ 2 പേര്', 'मेरे साथ 2 लोग', "
                        "'ennoda 2 per' → 3). 'We are 4', '4 per', '4 people' → 4. Truly unclear → leave it out and "
@@ -129,6 +135,11 @@ TOOL_SCHEMAS = [
                        "description": "what the guest asked: price (a rate or cost), availability (are rooms free), "
                                       "booking (anything else; the default). Comes back as form_reason."},
             "language": LANGUAGE_FIELD}}),
+    ToolSpec(
+        "confirm_package",
+        "Per-person resorts (next_step confirm_stay): the guest said yes to the summary. Pass their name and mobile "
+        "number as they gave them. Code holds the units, makes the payment link and sends it; reply in one short line.",
+        {"type": "object", "properties": {"guest_name": {"type": "string"}, "mobile": {"type": "string"}}}),
     ToolSpec(
         "compare_rooms",
         "The guest wants a cheaper room / a lower budget / anything cheaper ('cheap room undo?'). This is NOT a discount "
@@ -736,7 +747,7 @@ class AgentTools:
             q = av.quote(prop, part["rt"], self.bot.repo.list_rate_rules(part["rt"].id), ci, co, part["rooms"], part["beds"])
             fee = prop.early_checkin_rate * part["rooms"] if early else 0
             part_total = q.total + fee
-            part_advance = round(part_total * prop.advance_pct / 100) if fee else q.advance
+            part_advance = av.advance_for(part["rt"], part_total) if fee else q.advance  # the category's own percentage
             total += part_total
             advance += part_advance
             fee_total += fee
@@ -836,6 +847,7 @@ class AgentTools:
                 facts["place_ignored"] = f"the guest has not written '{ignored}' in this chat"
             return done(True, facts, SENT_NOTE)
         enq.place = prop.id
+        enq.per_person = prop.pricing == PER_PERSON
         wish, enq.photo_wish = cur.photo_wish, None  # photos asked for before the resort was known
 
         # the stay as the AI passes it; what it leaves out stays as saved (a field the AI forgets is never lost)
@@ -908,6 +920,10 @@ class AgentTools:
             got = {"check_in": bool(ci), "check_out": bool(co), "persons": bool(adults), "rooms": wanted}
             return done(True, {**facts, "missing": enq.missing, "form_lines": pp.form_lines(got),
                                "form_reason": reason if reason in pp.FORM_REASONS else "booking"}, SENT_NOTE)
+
+        # 2a. a per-person resort (Kanthalloor): the package for the nights, then the stay type; no rooms asked or checked
+        if prop.pricing == PER_PERSON:
+            return self._per_person(prop, enq, cur, args, ci, co, adults, done)
 
         # 2b. the room count is the guest's to give (owner, 2026-11-28): the guest count never decides it. Until the guest
         # says how many rooms (a number, or the rooms they picked) the question goes and no room is checked or allocated
@@ -1167,6 +1183,175 @@ class AgentTools:
         self._stay_photos(enq, prop, parts, bool(mix), price, not same_dates, shown)
         return done(True, facts, SENT_NOTE + (" The old payment link is closed: a new summary and link follow the guest's "
                                               "answer to the extra-bed question." if closed_link else ""))
+
+    def _send_package(self, pkg: dict[str, Any]) -> None:
+        """The package's own words (description, itinerary, food, inclusions) and its photos, sent by code."""
+        self.out.text(f"package:{pkg['id']}", packages.package_text(pkg))
+        if refs := packages.photo_refs_of(pkg):
+            self.out.photos(f"package_photos:{pkg['id']}", refs)
+
+    def _send_stay(self, stay: dict[str, Any]) -> None:
+        self.out.text(f"stay:{stay['id']}", packages.stay_text(stay))
+        if refs := packages.photo_refs_of(stay):
+            self.out.photos(f"stay_photos:{stay['id']}", refs)
+
+    def _per_person(self, prop: Property, enq: Enquiry, cur: Enquiry, args: dict[str, Any], ci: date, co: date,
+                    adults: int, done: Any) -> dict[str, Any]:
+        """A per-person resort (Kanthalloor): the package for the nights, then the stay type the guest picks, then the
+        price from the saved configuration (packages.quote). Code sends the package, the stay and the summary. No room is
+        asked, checked or held. A change to the details cancels an unpaid package booking made for the old details."""
+        bot = self.bot
+        doc = packages.doc_of(prop)
+        nights = (co - ci).days
+        said = str(args.get("stay_type") or "").strip()
+        stay = packages.stay_for(doc, said or cur.stay_type or "")
+        if said and stay is None:
+            enq.stay_type = None
+            return done(False, {"problem": f"'{said}' is not a stay type here",
+                                "stay_types": [s["name"] for s in packages.enabled_stays(doc)]},
+                        "Ask which stay the guest wants (stay_types) in one short line; never invent one.")
+        pkg = packages.package_for(doc, nights)
+        if pkg is None:
+            enq.stay_type = None
+            return done(True, {"per_person": True, "nights": nights, "package": None,
+                               "nights_with_a_package": packages.nights_offered(doc)},
+                        "No package covers these nights: say so in your own words, offer nights_with_a_package, or call "
+                        "talk_to_owner. Invent no package and no price.")
+        bbq_kg = _int(args, "bbq_kg", cur.bbq_kg) or 0
+        if packages.bbq_offer(doc) is None:  # BBQ is off until the owner saves its limit: never offered, never charged
+            bbq_kg = 0
+        changed = (cur.check_in, cur.check_out, cur.adults, cur.stay_type, cur.bbq_kg) != (
+            ci, co, adults, stay and stay["id"], bbq_kg)
+        pb = bot.repo.get_package_booking(cur.package_booking_id) if cur.package_booking_id else None
+        if pb is not None and changed:
+            if pb["status"] == "paid":
+                return done(False, {"paid_booking_cannot_be_changed": True, "numbers": self._numbers(prop)},
+                            "Nothing was changed. Reply that the paid booking cannot be changed here and give the team's "
+                            "numbers.")
+            package_booking.cancel(bot, pb["id"], bot.clock.now())  # the unpaid booking for the old details is released
+            pb = None
+            enq.package_booking_id = None
+        enq.bbq_kg, enq.stay_type = bbq_kg, (stay["id"] if stay else None)
+        if changed:
+            enq.package_confirmed = False
+        if enq.package_shown != pkg["id"]:
+            self._send_package(pkg)
+            enq.package_shown = pkg["id"]
+        names = [s["name"] for s in packages.enabled_stays(doc)]
+        facts = {"per_person": True, "nights": nights, "package": pkg["name"], "stay_types": names,
+                 "bbq_offered": packages.bbq_offer(doc) is not None}
+        if stay is None:
+            self.out.text("ask_stay", f"Which stay would you like: {' or '.join(names)}?")
+            return done(True, {**facts, "stay_asked": True},
+                        "The package and the question 'Which stay would you like?' were sent by code: reply nothing more "
+                        "about them.")
+        try:
+            q = packages.quote(doc, prop, pkg, stay, adults, bbq_kg)
+        except packages.PackageError as exc:
+            enq.package_confirmed = False
+            package_booking.alert(bot, prop, f"Package price or stock not configured: {exc}")
+            return done(False, {**facts, "problem": "this package cannot be priced or held yet", "team_alerted": True},
+                        "Tell the guest in their language that the team will confirm the price and the availability with "
+                        "them; never give an amount.")
+        if cur.stay_type != stay["id"]:
+            self._send_stay(stay)
+        if changed:
+            self.out.text("pkg_summary", packages.summary_text(pkg, stay, q, ci, co))
+        if pb is not None:  # the package booking made for these details: its payment state drives next_step
+            enq.package_booking_id = pb["id"]
+            enq.booking_id, enq.link_open = pb["id"], pb["status"] == "hold"
+            enq.paid = pb["status"] == "paid"
+        return done(True, {**facts, "stay": stay["name"], "per_person_rate": q["rate_pp"], "total": q["total"],
+                           "advance": q["advance"], "balance": q["balance"], "bbq_kg": bbq_kg,
+                           "adults": adults, "confirmed": enq.package_confirmed},
+                    "The stay and the summary (dates, adults, package, stay, rate per person, total, advance, balance) were "
+                    "sent by code. Ask the guest to confirm in one short line; do not repeat the amounts. When they say yes "
+                    "(and you have their name and mobile number): confirm_package.")
+
+    def confirm_package(self, args: dict[str, Any]) -> dict[str, Any]:
+        """One guest's confirmation at a time: the per-guest lock makes a second 'yes' wait for the first, then see its
+        booking and resend its open link instead of making another one."""
+        with self.bot._guest_lock(self.phone):  # re-entrant: the agent's turn may already hold it
+            return self._confirm_package(args)
+
+    def _confirm_package(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The guest said yes: hold the units, create the package booking, make the Razorpay link for the advance and
+        send it. An unpaid booking whose link ran out is renewed (the same booking). Nothing is confirmed here: only the
+        signed payment event confirms (package_booking.handle_event)."""
+        bot, phone = self.bot, self.phone
+        start = len(self.out.keys)
+        enq = Enquiry.load(bot.repo, phone)
+        lang = I18N_LANG.get(enq.language, "en")
+        prop = bot.repo.get_property(enq.place) if enq.place else None
+        doc = packages.doc_of(prop) if prop is not None else None
+        pkg = packages.package_for(doc, enq.nights or 0) if doc is not None and enq.nights else None
+        stay = packages.stay_for(doc, enq.stay_type or "") if doc is not None and enq.stay_type else None
+        if not (enq.per_person and pkg and stay and enq.adults and enq.check_in and enq.check_out):
+            return self._result(False, {"problem": "the package summary is not complete yet"}, start, enq,
+                                "Follow next_step; confirm nothing.")
+        now = bot.clock.now()
+        pb = bot.repo.get_package_booking(enq.package_booking_id) if enq.package_booking_id else None
+        if pb is not None and pb["status"] == "paid":
+            enq.paid, enq.booking_id, enq.link_open = True, pb["id"], False
+            enq.save(bot.repo, phone)
+            return self._result(True, {"paid": True}, start, enq, "The booking is already paid and confirmed: say so.")
+        name = (pb["guest_name"] if pb else "") or str(args.get("guest_name") or "").strip()[:80]
+        mobile = (pb["phone"] if pb else "") or try_normalize_phone(str(args.get("mobile") or "")) or ""
+        if not name or not mobile:  # the same guest's booking keeps its name and number; a new one needs both
+            return self._result(False, {"missing": [k for k, v in (("name", name), ("mobile", mobile)) if not v]},
+                                start, enq, "Ask the guest for their name and mobile number in one short line, then "
+                                            "call confirm_package again with them.")
+        try:
+            # Under the guest's database lease (package_booking.confirm): an open booking for these dates is renewed or
+            # its open link sent again; otherwise a new hold and link. Nothing is confirmed here.
+            pb, reused = package_booking.confirm(bot, prop, pkg, stay, phone=mobile, guest_name=name,
+                                                 check_in=enq.check_in, check_out=enq.check_out, adults=enq.adults,
+                                                 bbq_kg=enq.bbq_kg or 0, now=now)
+        except LeaseBusy:
+            package_booking.alert(bot, prop, f"A confirmation for {name} ({mobile}) was already being prepared when they "
+                                             f"said yes again. Check the booking in the dashboard.")
+            return self._result(False, {"problem": "a request for this booking is still in progress", "team_alerted": True},
+                                start, enq, "Tell the guest in one short line that the payment link is being prepared and "
+                                            "will be sent shortly; quote no link and no amount.")
+        except package_booking.RenewalBlocked:  # the team was alerted by package_booking; nothing changed, no link
+            return self._result(False, {"problem": "the payment could not be checked", "team_alerted": True}, start, enq,
+                                "Tell the guest in one short line that the team will confirm the booking and send the "
+                                "payment link shortly; quote no link and no amount.")
+        except packages.PackageError as exc:
+            package_booking.alert(bot, prop, f"Package booking not possible: {exc}")
+            return self._result(False, {"problem": "this booking cannot be made right now", "team_alerted": True}, start,
+                                enq, "Tell the guest the team will confirm the dates and the price with them shortly; quote "
+                                     "no amount and no payment link.")
+        except SoldOut:
+            package_booking.alert(bot, prop, "Package units are not free for the requested dates.")
+            return self._result(False, {"problem": "not enough units are free for these dates", "team_alerted": True},
+                                start, enq, "Tell the guest these units are not free for these dates and offer other dates.")
+        except DuplicatePackageBooking:
+            package_booking.alert(bot, prop, "A duplicate package booking for the same guest and dates was refused.")
+            return self._result(False, {"problem": "an open booking for these dates exists", "team_alerted": True}, start,
+                                enq, "Tell the guest the team will confirm their booking shortly; quote no link.")
+        except PaymentError:  # includes "Razorpay is not configured": no booking row was made, no link is quoted
+            package_booking.alert(bot, prop, "A package payment link could not be created.")
+            return self._result(False, {"problem": "the payment link could not be created", "team_alerted": True}, start,
+                                enq, "Tell the guest the team will send the payment link shortly; no link is quoted.")
+        if pb["status"] == "paid":  # the old link was paid meanwhile: confirmed, no new link
+            enq.paid, enq.booking_id, enq.link_open = True, pb["id"], False
+            enq.save(bot.repo, phone)
+            return self._result(True, {"paid": True}, start, enq,
+                                "The payment was received and the booking is confirmed: say so in one short line. No link.")
+        enq.package_booking_id, enq.booking_id, enq.link_open = pb["id"], pb["id"], True
+        enq.package_confirmed = True
+        enq.save(bot.repo, phone)
+        self.out.text("pay", t("pay", lang, id=pb["id"], minutes=bot.config.hold_minutes, advance=f"{pb['advance']:,}",
+                               url=pb["payment_link_url"]))
+        if not reused:  # the same link sent again is not a new booking: the team is told once
+            package_booking.alert(bot, prop, f"Package booking {pb['id']}: {pkg['name']} with {stay['name']}, "
+                                             f"{enq.check_in:%d %b} to {enq.check_out:%d %b}, {enq.adults} adults, total "
+                                             f"{pb['total']:,}, advance {pb['advance']:,}", pb["id"])
+        return self._result(True, {"payment_link_sent": True, "total": pb["total"], "advance": pb["advance"],
+                                   "balance": pb["balance"]}, start, enq,
+                            "The payment link and the amounts were sent by code. Reply in one short line that the link is "
+                            "above; do not repeat amounts.")
 
     def _stay_photos(self, enq: Enquiry, prop: Property, parts: list[dict[str, Any]], mixed: bool,
                      price: dict[str, Any], first_time: bool, shown: list[str] | None = None) -> None:
@@ -1736,6 +1921,8 @@ class AgentTools:
         if reason not in ("lost", "hold", "not_paid_yet"):
             return self._result(False, {"problem": "reason must be lost, hold or not_paid_yet"}, start, enq,
                                 "Call again with a valid reason.")
+        if enq.per_person and enq.package_booking_id:  # Kanthalloor: the same package booking, renewed if it ran out
+            return self.confirm_package({})
         now = bot.clock.now()
         live = [b for b in repo.list_bookings(phone=phone, status="hold", limit=5)
                 if b.payment_link_url and b.hold_expires_at and b.hold_expires_at > now]
@@ -2085,7 +2272,7 @@ class AgentTools:
                     "check_payment": self.check_payment, "send_payment_link": self.send_payment_link,
                     "my_bookings": self.my_bookings, "change_name": self.change_name,
                     "talk_to_owner": self.talk_to_owner, "recall_old_chat": self.recall_old_chat,
-                    "set_language": self.set_language}
+                    "set_language": self.set_language, "confirm_package": self.confirm_package}
         start, enq = len(self.out.keys), Enquiry.load(self.bot.repo, self.phone)
         if self.lang is not None:  # the AI's language for this call, else this turn's (never an older conversation's)
             args = {**(args or {}), "language": self.lang.take((args or {}).get("language"))}

@@ -80,6 +80,16 @@ class RazorpayPayments:
         except httpx.HTTPError as exc:
             raise PaymentError(f"Razorpay request failed: {exc!r}") from exc
 
+    def close_link(self, link_id: str) -> None:
+        """Close a link and CONFIRM Razorpay closed it (package renewal only). Anything but a 200 raises, so the caller
+        can stop before it makes a replacement link."""
+        try:
+            resp = self._http.post(f"{API}/payment_links/{link_id}/cancel", auth=self._auth)
+        except httpx.HTTPError as exc:
+            raise PaymentError(f"Razorpay request failed: {exc!r}") from exc
+        if resp.status_code != 200:
+            raise PaymentError(f"Razorpay did not confirm the cancel of {link_id}: HTTP {resp.status_code}")
+
     def link_status(self, link_id: str) -> dict[str, Any]:
         """Ask Razorpay whether this link has been paid, so a missed webhook never leaves a guest unconfirmed."""
         try:
@@ -90,8 +100,10 @@ class RazorpayPayments:
             raise PaymentError(f"Razorpay HTTP {resp.status_code}: {resp.text[:200]}")
         data = resp.json()
         payments = data.get("payments") or []
+        # amount_paid is what Razorpay actually received, in paise: callers compare it with the amount they expect
         out = {"paid": data.get("status") == "paid", "payment_id": (payments[0].get("payment_id", "") if payments else ""),
-               "failed_payment_id": ""}
+               "status": str(data.get("status") or ""),  # created | paid | expired | cancelled | partially_paid
+               "amount_paid": int(data.get("amount_paid") or 0) // 100, "failed_payment_id": ""}
         if not out["paid"] and data.get("order_id"):  # every attempt, good or bad, hangs off the link's order
             try:
                 tries = self._http.get(f"{API}/orders/{data['order_id']}/payments", auth=self._auth)
@@ -114,8 +126,14 @@ class MockPayments:
     def cancel_link(self, link_id: str) -> None:
         self.cancelled = [*getattr(self, "cancelled", []), link_id]
 
+    def close_link(self, link_id: str) -> None:
+        self.cancel_link(link_id)
+
     def link_status(self, link_id: str) -> dict[str, Any]:
-        return {"paid": link_id in self.paid_links, "payment_id": self.paid_links.get(link_id, ""),
+        paid = link_id in self.paid_links
+        amount = next((c["amount"] for c in self.created if c["id"] == link_id), 0) if paid else 0
+        return {"paid": paid, "payment_id": self.paid_links.get(link_id, ""), "amount_paid": amount,
+                "status": "paid" if paid else "created",
                 "failed_payment_id": self.failed_links.get(link_id, "")}
 
     def create_payment_link(self, amount_rupees: int, booking_id: str, name: str, phone: str,

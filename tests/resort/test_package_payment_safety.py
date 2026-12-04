@@ -1,0 +1,272 @@
+"""Kanthalloor package payments and inventory: the ten safety rules from the production-readiness review.
+
+Razorpay is the real RazorpayPayments client against razorpay_fake.FakeRazorpay (no network, no keys, no money).
+Concurrency tests open a second database connection on the same file, which is how a second process sees the database.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.resort import package_booking, packages, web
+from app.resort.config import load_resort_config
+from app.resort.db import ResortRepo, SoldOut
+from app.resort.flow import BookingBot
+from app.resort.payments import PaymentEvent
+from razorpay_fake import FakeRazorpay
+from test_bot import GUEST, STAFF, world  # noqa: F401  (fixture)
+from test_kanthalloor_packages import CI, CO, book, call, prop, setup
+
+WEBHOOK = "/resort/razorpay/webhook"
+TENT_ADVANCE = 3400  # Tent, 2 adults, 2 nights: 2 x 3,400 = 6,800 at 50 %
+
+
+# ----------------------------------------------------------------------------- helpers
+
+def enquire(w):
+    """The guest asks for the Tent for two nights: the summary is sent and next_step is confirm_stay."""
+    return call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": CI.isoformat(), "check_out": CO.isoformat(),
+                                      "adults": 2, "stay_type": "Tent"}, said="Kanthalloor 10 nov to 12 nov 2 persons tent")
+
+
+def confirm(w):
+    return call(w, "confirm_package", {"guest_name": "Asha", "mobile": "+919000000001"})
+
+
+def with_staff(w) -> None:
+    """The team's number on the property, so alerts have a recipient (FakeWA records what is sent)."""
+    w.repo.save_property(replace(prop(w), staff_numbers=[STAFF]))
+
+
+def with_real_razorpay(w, delay: float = 0.0) -> FakeRazorpay:
+    setup(w)
+    fake = FakeRazorpay(delay)
+    w.bot.payments = fake.provider()
+    return fake
+
+
+def with_real_railway(w, delay: float = 0.0) -> FakeRazorpay:
+    """Kanthalloor set up with the real provider client and NO staff number on the property."""
+    return with_real_razorpay(w, delay)
+
+
+def with_real_railway_and_staff(w, delay: float = 0.0) -> FakeRazorpay:
+    fake = with_real_razorpay(w, delay)
+    with_staff(w)
+    return fake
+
+
+def open_booking(w, fake: FakeRazorpay):
+    """An unpaid booking with its link, as after the guest's first 'yes'."""
+    pb = package_booking.start_payment(w.bot, prop(w), book(w, "Tent"), w.clock.now())
+    return pb, pb["payment_link_id"]
+
+
+def expire(w, pb_id: str) -> None:
+    """The hold ran out (what the sweep leaves behind)."""
+    pb = w.repo.get_package_booking(pb_id)
+    pb["status"] = "expired"
+    w.repo.save_package_booking(pb)
+
+
+def second_process(w, fake: FakeRazorpay):
+    """Another process: its own bot and its own database connection to the same file."""
+    path = w.repo._db.execute("PRAGMA database_list").fetchone()["file"]
+    repo = ResortRepo(path)
+    bot = BookingBot(load_resort_config(), repo, w.wa, w.pay, w.clock, llm=lambda: w.llm)
+    bot.payments = fake.provider()
+    return SimpleNamespace(repo=repo, bot=bot, clock=w.clock, wa=w.wa, pay=w.pay, p2=w.p2, llm=w.llm)
+
+
+def signed(body: bytes, secret: str = "whsec") -> str:
+    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def paid_event(pb_id: str, link: str, amount_rupees: int, payment_id: str = "pay_9") -> bytes:
+    return json.dumps({"event": "payment_link.paid", "payload": {
+        "payment_link": {"entity": {"id": link, "reference_id": pb_id, "amount": amount_rupees * 100}},
+        "payment": {"entity": {"id": payment_id, "amount": amount_rupees * 100, "payment_link_id": link}}}}).encode()
+
+
+def webhook_client(w) -> TestClient:
+    app = FastAPI()
+    app.include_router(web.router)
+    app.state.resort = SimpleNamespace(bot=w.bot)
+    return TestClient(app)
+
+
+def guest_texts(w) -> list[str]:
+    return [text for to, kind, text in w.wa.sent if to == GUEST and kind == "text"]
+
+
+# ----------------------------------------------------------------------------- 1-2: renewal and link cancellation
+
+def test_1_a_failed_cancel_of_the_old_link_blocks_the_replacement_link(world):
+    w = world
+    fake = with_real_railway_and_staff(w)
+    pb, old = open_booking(w, fake)
+    expire(w, pb["id"])
+    fake.fail_close = True  # Razorpay does not confirm the old link closed
+    with pytest.raises(package_booking.RenewalBlocked):
+        package_booking.renew(w.bot, prop(w), w.repo.get_package_booking(pb["id"]), w.clock.now())
+    after = w.repo.get_package_booking(pb["id"])
+    assert after["status"] == "expired" and after["payment_link_id"] == old  # booking and units unchanged
+    assert len(fake.created) == 1 and fake.cancelled == []  # no replacement link was made
+    alert = w.repo.list_package_alerts(w.p2.id)[0]
+    assert alert["status"] == "sent" and alert["booking_id"] == pb["id"]
+    assert "could not be confirmed closed" in alert["text"]  # the reason, with the booking reference
+
+
+def test_2_a_confirmed_cancel_allows_a_safe_renewal_of_the_same_booking(world):
+    w = world
+    fake = with_real_railway_and_staff(w)
+    pb, old = open_booking(w, fake)
+    expire(w, pb["id"])
+    renewed = package_booking.renew(w.bot, prop(w), w.repo.get_package_booking(pb["id"]), w.clock.now())
+    assert renewed["id"] == pb["id"] and renewed["status"] == "hold"
+    assert renewed["payment_link_id"] != old and fake.cancelled == [old]
+    assert len(fake.created) == 2 and old in renewed["superseded_links"]
+
+
+# ----------------------------------------------------------------------------- 3-4: concurrency across processes
+
+def test_3_simultaneous_confirmations_from_two_processes_make_one_booking_and_one_link(world, monkeypatch):
+    w = world
+    fake = with_real_railway_and_staff(w, delay=0.3)  # slow link creation: the other 'yes' arrives meanwhile
+    monkeypatch.setattr(BookingBot, "_guest_lock", classmethod(lambda cls, phone: nullcontext()))  # only the database guards
+    enquire(w)
+    other = second_process(w, fake)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for future in [pool.submit(confirm, w), pool.submit(confirm, other)]:
+            future.result()
+    assert len(w.repo.list_package_bookings(w.p2.id)) == 1
+    assert len(fake.created) == 1 and fake.cancelled == []
+
+
+def test_4_concurrent_inventory_allocation_across_processes_cannot_oversell(world):
+    w = world
+    setup(w)  # A-Frame: 3 units, 2-3 adults each
+    p = prop(w)
+    doc = packages.doc_of(p)
+    pkg, stay = packages.package_for(doc, 2), packages.stay_for(doc, "A-Frame")
+    repos = [ResortRepo(w.repo._db.execute("PRAGMA database_list").fetchone()["file"]) for _ in range(4)]
+
+    def attempt(i: int) -> str:
+        bot = SimpleNamespace(repo=repos[i], config=w.bot.config)
+        try:
+            package_booking.create(bot, p, pkg, stay, phone=f"+91900000{i:04d}", guest_name="Guest", check_in=CI,
+                                   check_out=CO, adults=3, bbq_kg=0, now=w.clock.now())
+            return "held"
+        except SoldOut:
+            return "sold out"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(attempt, range(4)))
+    assert outcomes.count("held") == 3 and outcomes.count("sold out") == 1  # three units, never four
+    assert len(w.repo.list_package_bookings(w.p2.id)) == 3
+
+
+# ----------------------------------------------------------------------------- 5-6: staff alerts
+
+def test_5_missing_staff_contacts_are_recorded_as_no_recipient(world):
+    w = world
+    fake = with_real_railway(w)  # the property has no staff number
+    enquire(w)
+    confirm(w)
+    alerts = w.repo.list_package_alerts(w.p2.id)
+    assert alerts and alerts[0]["status"] == "no_recipient"  # never reported as delivered
+    assert not any(to == STAFF for to, _, _ in w.wa.sent)
+    assert len(fake.created) == 1  # the booking itself is unaffected
+
+
+def test_6_a_failed_staff_alert_is_recorded_as_failed_and_the_token_is_not_stored(world, monkeypatch):
+    w = world
+    setup(w)
+    with_staff(w)
+    monkeypatch.setenv("RESORT_WHATSAPP_ACCESS_TOKEN", "EAAB-test-token-123")
+
+    def refuse(to, text):
+        raise RuntimeError("Graph API rejected the request with token EAAB-test-token-123")
+
+    monkeypatch.setattr(w.wa, "send_text", refuse)
+    status = package_booking.alert(w.bot, prop(w), "Test alert", "PB-TEST-1")
+    row = w.repo.list_package_alerts(w.p2.id)[0]
+    assert status == "failed" and row["status"] == "failed" and row["booking_id"] == "PB-TEST-1"
+    assert "RuntimeError" in row["detail"] and "EAAB-test-token-123" not in row["detail"]
+
+
+# ----------------------------------------------------------------------------- 7-8: webhooks and superseded links
+
+def test_7_duplicate_signed_webhooks_are_idempotent(world, monkeypatch):
+    w = world
+    fake = with_real_railway_and_staff(w)
+    pb, link = open_booking(w, fake)
+    client = webhook_client(w)
+    body = paid_event(pb["id"], link, TENT_ADVANCE)
+    headers = {"x-razorpay-signature": signed(body)}
+    real_handle = package_booking.handle_event
+    monkeypatch.setattr(package_booking, "handle_event", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("restart")))
+    # a crash while processing is answered with an error, so Razorpay sends the event again
+    assert client.post(WEBHOOK, content=body, headers=headers).status_code == 500
+    assert w.repo.get_package_booking(pb["id"])["status"] == "hold"
+    monkeypatch.setattr(package_booking, "handle_event", real_handle)
+    assert client.post(WEBHOOK, content=body, headers=headers).status_code == 200
+    assert client.post(WEBHOOK, content=body, headers=headers).status_code == 200  # Razorpay retries it
+    after = w.repo.get_package_booking(pb["id"])
+    assert after["status"] == "paid" and after["paid_amount"] == TENT_ADVANCE
+    assert sum("Payment received" in text for text in guest_texts(w)) == 1  # one confirmation, not two
+
+
+def test_8_an_invalid_amount_or_a_superseded_link_cannot_confirm_a_booking(world):
+    w = world
+    fake = with_real_railway_and_staff(w)
+    pb, old = open_booking(w, fake)
+    now = w.clock.now()
+    assert package_booking.handle_event(w.bot, PaymentEvent("paid", old, pb["id"], "pay_x", 1000), now) == "amount mismatch"
+    assert w.repo.get_package_booking(pb["id"])["status"] == "hold"  # wrong amount: nothing confirmed
+    expire(w, pb["id"])
+    new = package_booking.renew(w.bot, prop(w), w.repo.get_package_booking(pb["id"]), now)["payment_link_id"]
+    outcome = package_booking.handle_event(w.bot, PaymentEvent("paid", old, pb["id"], "pay_old", TENT_ADVANCE), now)
+    assert outcome == "needs manual resolution"  # the old link is not the current one: the team decides
+    after = w.repo.get_package_booking(pb["id"])
+    assert after["status"] == "hold" and after["payment_link_id"] == new
+
+
+# ----------------------------------------------------------------------------- 9-10: configuration
+
+def test_9_a_missing_advance_setting_blocks_the_booking(world):
+    w = world
+    fake = with_real_railway_and_staff(w)
+    w.repo.save_property(replace(prop(w), advance_pct_set=False))  # the owner never saved the advance
+    enquire(w)
+    confirm(w)
+    assert w.repo.list_package_bookings(w.p2.id) == [] and fake.created == []  # no units held, no link
+    assert any("advance percentage" in a["detail"] or "advance percentage" in a["text"]
+               for a in w.repo.list_package_alerts(w.p2.id))
+
+
+def test_10_bbq_stays_disabled_until_both_price_and_limit_are_saved(world):
+    w = world
+    setup(w, bbq=None)
+    doc = packages.doc_of(prop(w))
+    assert packages.bbq_offer(doc) is None
+    with pytest.raises(packages.PackageError):
+        packages.quote(doc, prop(w), packages.package_for(doc, 2), packages.stay_for(doc, "Tent"), 2, bbq_kg=2)
+    for rate, limit in (("900", ""), ("", "10"), ("0", "10"), ("900", "0")):  # half a setting, or zero, is refused
+        with pytest.raises(ValueError):
+            packages.apply(doc, "bbq_save", {"rate_per_kg": rate, "max_kg": limit})
+        assert packages.bbq_offer(doc) is None
+    packages.apply(doc, "bbq_save", {"rate_per_kg": "900", "max_kg": "10"})
+    assert packages.bbq_offer(doc) == (900, 10)
+    packages.apply(doc, "bbq_save", {"rate_per_kg": "", "max_kg": ""})  # both empty = explicitly switched off
+    assert packages.bbq_offer(doc) is None

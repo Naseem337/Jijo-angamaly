@@ -28,6 +28,7 @@ from app.resort.config import ResortConfig
 from app.resort.db import ResortRepo
 from app.resort.i18n import FIXED_LANGS, LANGS, detect_script, t
 from app.resort.idproof import IdProofMixin
+from app.resort.availability import AdvanceNotConfigured, advance_for
 from app.resort.models import Booking, ChatMessage as Chat, RoomType
 from app.resort.paying import apply_payment, method_label
 from app.resort.payments import PaymentError, Payments
@@ -641,7 +642,12 @@ class BookingBot(IdProofMixin, ChatMixin):
             if not 0 < discount < b.total:
                 return "The discount must be more than 0 and less than the total"
             total = b.total - discount
-            new_advance = round(total * (prop.advance_pct if prop else 50) / 100)
+            if rt is None:
+                return "The room type of this booking no longer exists"
+            try:
+                new_advance = advance_for(rt, total)  # the room category's own saved percentage, never a default
+            except AdvanceNotConfigured as exc:
+                return str(exc)
         hold = timedelta(minutes=self.config.hold_minutes)
         try:
             link = self.payments.create_payment_link(

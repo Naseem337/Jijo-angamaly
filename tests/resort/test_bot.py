@@ -90,10 +90,10 @@ def world(tmp_path, monkeypatch):
                                      map_url="https://maps.app.goo.gl/abc", highlights=["Beach view from every room"]))
     p2 = repo.save_property(Property("Vibes Kanthalloor", city="Munnar", place="Kanthalloor, Munnar", advance_pct=50))
     deluxe = repo.save_room_type(RoomType(p1.id, "Deluxe", units=2, max_adults=2, max_children=1, max_occupancy=3,
-                                          base_rate=4000))
+                                          base_rate=4000, advance_pct=50))
     family = repo.save_room_type(RoomType(p1.id, "Family Suite", units=3, max_adults=4, max_children=2,
-                                          max_occupancy=6, base_rate=8000))
-    repo.save_room_type(RoomType(p2.id, "Cottage", units=2, base_rate=5000))
+                                          max_occupancy=6, base_rate=8000, advance_pct=50))
+    repo.save_room_type(RoomType(p2.id, "Cottage", units=2, base_rate=5000, advance_pct=50))
     clock = FixedClock(datetime(2026, 11, 2, 10, 0, tzinfo=IST))  # a Monday
     wa, pay = FakeWA(), MockPayments()
     llm = MockLLM()
@@ -1340,7 +1340,8 @@ def test_razorpay_link_status_reads_paid_and_the_payment_id():
         return httpx.Response(200, json={"id": "plink_1", "status": "paid", "payments": [{"payment_id": "pay_9"}]})
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
-    assert RazorpayPayments("k", "s", http=http).link_status("plink_1") == {"paid": True, "payment_id": "pay_9", "failed_payment_id": ""}
+    assert RazorpayPayments("k", "s", http=http).link_status("plink_1") == {"paid": True, "payment_id": "pay_9",
+                                                                             "amount_paid": 0, "status": "paid", "failed_payment_id": ""}
 
 
 def test_manglish_texts_keep_the_placeholders_of_the_english_ones():
@@ -1413,7 +1414,7 @@ def test_razorpay_link_status_finds_a_failed_attempt_through_the_order():
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
     assert RazorpayPayments("k", "s", http=http).link_status("plink_1") == {
-        "paid": False, "payment_id": "", "failed_payment_id": "pay_b"}
+        "paid": False, "payment_id": "", "amount_paid": 0, "status": "created", "failed_payment_id": "pay_b"}
 
 
 def test_casual_words_get_no_reply_but_real_talk_does(world):

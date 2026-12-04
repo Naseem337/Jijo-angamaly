@@ -3445,7 +3445,7 @@ class ChatMixin:
         q = av.quote(prop, rt, self.repo.list_rate_rules(rt.id), ci, co, rooms, beds)
         fee = prop.early_checkin_rate * rooms if early else 0
         total = q.total + fee
-        return q, fee, total, round(total * prop.advance_pct / 100) if fee else q.advance
+        return q, fee, total, av.advance_for(rt, total) if fee else q.advance  # the category's own percentage
 
     def _tool_check(self, ctx: _Turn, a: dict[str, Any]) -> dict[str, Any]:
         st = ctx.st
@@ -3532,7 +3532,7 @@ class ChatMixin:
                 beds_left -= beds
                 q = av.quote(prop, rt, self.repo.list_rate_rules(rt.id), ci, co, n, beds)
                 parts.append({"room_type_id": rt.id, "rooms": n, "beds": beds, "total": q.total,
-                              "advance": q.advance})
+                              "advance": q.advance, "advance_pct": q.advance_pct})
             bk["mix"] = parts
             offered = [rt for rt, _ in mix]
             total, advance = sum(p["total"] for p in parts), sum(p["advance"] for p in parts)
@@ -3755,7 +3755,7 @@ class ChatMixin:
                     left -= part["beds"]
                     q_m = av.quote(prop, self.repo.get_room_type(part["room_type_id"]),
                                    self.repo.list_rate_rules(part["room_type_id"]), ci_m, co_m, part["rooms"], part["beds"])
-                    part["total"], part["advance"] = q_m.total, q_m.advance
+                    part["total"], part["advance"], part["advance_pct"] = q_m.total, q_m.advance, q_m.advance_pct
             total, advance = sum(p["total"] for p in mix), sum(p["advance"] for p in mix)
             rooms = sum(p["rooms"] for p in mix)
             bk["chosen"] = {"mix": mix, "rooms": rooms, "extra_beds": sum(p.get("beds", 0) for p in mix),
@@ -4038,6 +4038,7 @@ class ChatMixin:
             notes.append(f"Early check-in {self._short_time(prop.early_checkin_time)}: {_money(fee)}")
         booking = Booking(prop.id, rt.id, phone, ci, co, bk["adults"], bk["children"], chosen["rooms"], total,
                           advance, now, guest_name=name, language=lang, hold_expires_at=now + hold,
+                          advance_pct=rt.advance_pct,
                           notes="; ".join(notes))
         summary = self._summary_text(prop, rt, chosen["rooms"], chosen["extra_beds"], ci, co, q,
                                      bk["adults"] + bk["children"], name=name, mobile=mobile, fee=fee,
@@ -4105,7 +4106,7 @@ class ChatMixin:
                                                       rt.max_occupancy * p["rooms"] - adults, children_left)
             adults_left, children_left = adults_left - adults, children_left - children
             parts.append(Booking(prop.id, rt.id, phone, ci, co, adults, children, p["rooms"], p["total"], p["advance"], now,
-                                 guest_name=name, language=lang, hold_expires_at=now + hold,
+                                 guest_name=name, language=lang, hold_expires_at=now + hold, advance_pct=p["advance_pct"],
                                  notes=f"Mobile: {display_phone(mobile)}" + (
                                      f"; Extra beds: {p['beds']}" if p.get("beds") else "")))
             types.append((rt, p["rooms"]))
