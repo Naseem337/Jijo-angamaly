@@ -69,11 +69,12 @@ def test_children_are_not_counted(world):
 # --------------------------------------------------------------------------- the agent
 
 
-def test_agent_3_adults_no_room_count_is_2_rooms_and_no_question(world):
+def test_agent_3_adults_no_room_count_asks_how_many_rooms_and_checks_nothing(world):
+    # owner, 2026-11-28: the room count is the guest's to give; the guest count never allocates rooms
     result, texts = update(world, adults=3)
-    assert result["facts"]["rooms"] == 2 and result["facts"]["extra_beds"] == 0
-    assert result["facts"]["extra_bed_question"] is False and "ask_extra_bed" not in texts
-    assert result["next_step"] == "ask_contact" and result["sent"] == ["room_label"]
+    assert result["facts"]["rooms_question"] is True and "available" not in result["facts"]
+    assert texts["ask_rooms"] == "How many rooms would you need?"
+    assert result["next_step"] == "ask_rooms" and "room_label" not in texts and "ask_extra_bed" not in texts
 
 
 def test_agent_3_adults_2_rooms_is_2_rooms_and_no_question(world):
@@ -105,7 +106,7 @@ def test_agent_yes_adds_the_extra_bed_charged_per_bed_per_night(world):
     assert result["sent"] == [] and result["next_step"] == "ask_contact"
     assert result["facts"]["extra_beds"] == 1 and result["facts"]["price"]["total"] == 9000  # 8000 + 500 x 1 bed x 2 nights
     made, texts = agent(w, {"guest_name": "Asha", "mobile": "same"}, "create_booking")
-    assert made["ok"] and "Extra Bed - 1,000" in texts["summary"] and "Total Cost - 9,000" in texts["summary"]
+    assert made["ok"] and "1 Extra Bed x 500/Night x 2 Nights = 1,000" in texts["summary"] and "Total Cost - 9,000" in texts["summary"]
     booking = w.repo.list_bookings(phone=GUEST)[0]
     assert booking.total == 9000 and "Extra beds: 1" in booking.notes
 
@@ -232,7 +233,7 @@ def test_agent_a_layout_change_after_the_link_closes_the_old_link_at_once_then_a
     # the answer: a new summary and link go at once, with the name and mobile already known
     done, texts = update(w, adults=3, rooms=1, extra_beds=1)
     assert done["sent"][-2:] == ["summary", "pay"] and "Guest - Asha Menon" in texts["summary"]
-    assert "Extra Bed - 1,000" in texts["summary"] and "ask_contact" not in texts
+    assert "1 Extra Bed x 500/Night x 2 Nights = 1,000" in texts["summary"] and "ask_contact" not in texts
     live = [b for b in w.repo.list_bookings(phone=GUEST) if b.status == "hold"]
     assert len(live) == 1 and live[0].id != old.id and live[0].total == 9000 and "Extra beds: 1" in live[0].notes
     after = Enquiry.load(w.repo, GUEST)
@@ -348,7 +349,7 @@ def test_old_bot_3_adults_1_room_asks_the_question_then_yes_is_charged(world):
     confirm(w)
     booking = w.repo.list_bookings(phone=GUEST)[0]
     assert booking.total == 9000 and "Extra beds: 1" in booking.notes
-    assert "Extra Bed - 1,000" in [x for x in w.wa.texts() if x.startswith("Following are the glimpse of your enquiry")][0]
+    assert "1 Extra Bed x 500/Night x 2 Nights = 1,000" in [x for x in w.wa.texts() if x.startswith("Following are the glimpse of your enquiry")][0]
 
 
 def test_old_bot_3_adults_1_room_no_means_no_charge(world):

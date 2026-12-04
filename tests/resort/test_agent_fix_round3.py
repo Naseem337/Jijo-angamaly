@@ -80,7 +80,7 @@ def test_the_date_fields_say_copy_only_what_the_guest_said():
 def test_a_day_alone_goes_to_the_next_time_it_comes_with_its_check_out(world):
     late_month(world)  # 2026-11-25
     result, sent, _ = call(world, "update_enquiry", {"place": "Alleppey", "check_in": {"day": 30},
-                                                     "check_out": {"day": 2}, "adults": 2}, said="Alleppey 30 to 2")
+                                                     "check_out": {"day": 2}, "adults": 2, "rooms": 1}, said="Alleppey 30 to 2")
     assert (result["facts"]["check_in"], result["facts"]["check_out"]) == ("2026-11-30", "2026-12-02")
     assert result["facts"]["available"] is True
 

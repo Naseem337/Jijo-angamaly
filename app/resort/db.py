@@ -282,6 +282,23 @@ class ResortRepo:
             self._insert_booking(db, b)
         return b
 
+    def reinstate_hold(self, b: Booking, now: datetime, hold_until: datetime) -> None:
+        """An unpaid booking whose hold ran out gets its rooms back: the SAME booking (id, stay, rooms, advance) becomes a
+        hold again until `hold_until`. SoldOut when fewer of its rooms are free now; the booking itself is not counted."""
+        rt = self.get_room_type(b.room_type_id)
+        if rt is None:
+            raise SoldOut("unknown room type")
+        with self._tx() as db:
+            marks = ",".join("?" for _ in BLOCKING)
+            rows = db.execute(f"SELECT * FROM bookings WHERE room_type_id=? AND status IN ({marks}) "
+                              "AND check_in < ? AND check_out > ? AND id != ?",
+                              (b.room_type_id, *BLOCKING, b.check_out.isoformat(), b.check_in.isoformat(), b.id)).fetchall()
+            live = [_booking(r) for r in rows]
+            if free_units(rt, live, b.check_in, b.check_out, now) < b.rooms:
+                raise SoldOut(f"only fewer than {b.rooms} room(s) free")
+            db.execute("UPDATE bookings SET status='hold', hold_expires_at=? WHERE id=? AND status IN ('hold','expired')",
+                       (_iso(hold_until), b.id))
+
     def clear_bookings(self) -> dict[str, int]:
         """Every booking with its payments, charges, refunds and ID proofs (owner, 2026-11-19). Chats, guests, rooms,
         photos and settings stay."""

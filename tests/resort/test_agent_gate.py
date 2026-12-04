@@ -17,7 +17,7 @@ from app.resort.i18n import t
 from app.resort.models import ChatMessage
 from app.whatsapp.parse import InboundMessage
 
-STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2}
+STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}
 _ids = itertools.count(1)
 
 

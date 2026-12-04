@@ -16,11 +16,13 @@ LANGUAGES = ("en", "manglish", "tanglish", "hinglish")
 
 # What the guest or the AI should do next. `check` is the one value beyond the design's list: everything is known but
 # no room check has run yet (a tool normally runs it in the same call).
-NEXT_STEPS = ("ask_location", "ask_details", "check", "ask_extra_bed", "ask_contact", "pay", "done")
+NEXT_STEPS = ("ask_location", "ask_details", "ask_rooms", "check", "ask_extra_bed", "ask_contact", "pay", "done")
 
 _NEXT_TEXT = {
     "ask_location": "the resort is not known: ask the location",
     "ask_details": "dates or persons are missing: ask with the details form (only the missing lines)",
+    "ask_rooms": "dates and persons are known but the guest has not said how many rooms: ask 'How many rooms would you "
+                 "need?' (code sends it); never pick the rooms from the number of guests",
     "check": "everything is known: check the rooms",
     "ask_extra_bed": "a room will hold 3 adults: ask 'Do you need an extra bed?' (one such room) or 'How many extra beds "
                      "do you need?' (two or more) once, then pass the answer to update_enquiry as extra_beds (0 = no)",
@@ -87,6 +89,11 @@ class Enquiry:
         return need
 
     @property
+    def has_rooms(self) -> bool:
+        """The guest has said how many rooms (a number, or the rooms they picked). The guest count never counts."""
+        return bool(self.rooms) or bool(self.room_picks)
+
+    @property
     def next_step(self) -> str:
         if self.paid:
             return "done"
@@ -96,10 +103,12 @@ class Enquiry:
             return "ask_location"
         if self.missing:
             return "ask_details"
+        if self.checked is not None and self.checked.get("available") is False:
+            return "ask_details"  # not available: other dates are needed
+        if not self.has_rooms:
+            return "ask_rooms"
         if self.checked is None:
             return "check"
-        if self.checked.get("available") is False:
-            return "ask_details"  # not available: other dates are needed
         if self.checked.get("extra_bed_pending"):
             return "ask_extra_bed"
         return "ask_contact"

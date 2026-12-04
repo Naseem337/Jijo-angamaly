@@ -17,7 +17,7 @@ from app.resort.i18n import t
 from app.resort.models import Booking
 
 FORM = "Please share these details:\n\nCheck in :\nCheck out :\nNumber of adults (above 6 years) :\nNumber of rooms:"
-STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12"}  # today in the tests is 2 Nov 2026
+STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "rooms": 1}  # today in the tests is 2 Nov 2026
 
 
 def agent(w, phone=GUEST):
@@ -111,7 +111,7 @@ def test_the_form_has_only_the_missing_lines(world):
 
 
 def test_persons_missing_asks_only_for_persons(world):
-    result, _, _ = update(world, {**STAY})
+    result, _, _ = update(world, {k: v for k, v in STAY.items() if k != "rooms"})  # no room count given yet
     assert result["facts"]["form_lines"] == ["Number of adults (above 6 years) :", "Number of rooms:"]
 
 
@@ -193,13 +193,16 @@ def test_a_field_the_ai_leaves_out_is_never_lost(world):
 # --------------------------------------------------------------------------- rooms given versus the fewest rooms
 
 
-def test_no_number_of_rooms_means_the_fewest_that_fit(world):
-    result, texts, _ = update(world, {**STAY, "adults": 4})  # 2 adults per room
-    assert result["facts"]["rooms"] == 2 and result["facts"]["rooms_offered"] == "2 Deluxe"
-    assert "fewer_rooms_possible_with_extra_beds" not in result["facts"]
-    three, texts, _ = update(world, {**STAY, "adults": 3})  # 3 adults: 2 rooms, never an extra-bed question
-    assert three["facts"]["rooms"] == 2 and three["facts"]["extra_bed_question"] is False
-    assert three["facts"]["fewer_rooms_possible_with_extra_beds"] == 1
+def test_no_number_of_rooms_asks_the_guest_and_picks_none(world):
+    # owner, 2026-11-28: the room count is the guest's; 4 adults never allocate 2 rooms by themselves
+    no_rooms = {k: v for k, v in STAY.items() if k != "rooms"}
+    result, texts, _ = update(world, {**no_rooms, "adults": 4})
+    assert result["facts"]["rooms_question"] is True and texts["ask_rooms"] == "How many rooms would you need?"
+    assert "rooms_offered" not in result["facts"]
+    three, texts, _ = update(world, {**no_rooms, "adults": 3})
+    assert three["facts"]["rooms_question"] is True and "ask_extra_bed" not in texts
+    checked, texts, _ = update(world, {**STAY, "adults": 4, "rooms": 2})  # the guest gave the count: 2 per room
+    assert checked["facts"]["rooms"] == 2 and checked["facts"]["rooms_offered"] == "2 Deluxe"
 
 
 def test_a_number_of_rooms_the_guest_gave_is_used(world):
@@ -222,7 +225,7 @@ def test_too_few_rooms_say_the_minimum_and_the_check_goes_on(world):
 def test_a_room_type_pick_is_checked_and_remembered(world):
     result, texts, _ = update(world, {**STAY, "adults": 2, "room_picks": [{"room_type": "family suite"}]})
     assert result["facts"]["rooms_offered"] == "1 Family Suite" and result["facts"]["room_picked"] == "Family Suite"
-    later, _, _ = update(world, {"place": "Alleppey", "adults": 3})  # 3 adults: 2 rooms, still Family Suites
+    later, _, _ = update(world, {"place": "Alleppey", "adults": 3, "rooms": 2})  # 2 rooms, still Family Suites
     assert later["facts"]["rooms_offered"] == "2 Family Suite"  # the pick survives a change of persons
     assert Enquiry.load(world.repo, GUEST).room_picks == [{"room_type": "Family Suite", "count": 1}]
 
@@ -399,7 +402,7 @@ def test_early_checkin_changes_the_room_check_price_and_is_remembered(world):
     assert early["facts"]["price"] == {"total": 9500, "advance_now": 4750, "balance_at_property": 4750,
                                        "per_room_per_night": 4000, "early_checkin_fee": 1500}
     assert Enquiry.load(w.repo, GUEST).early_checkin and "early check-in asked" in Enquiry.load(w.repo, GUEST).render()
-    later, _, _ = update(w, {"place": "Alleppey", "adults": 3})  # a later change keeps it: 3 persons = 2 rooms
+    later, _, _ = update(w, {"place": "Alleppey", "adults": 3, "rooms": 2})  # a later change keeps it: 2 rooms
     assert later["facts"]["early_checkin"] is True and later["facts"]["price"]["early_checkin_fee"] == 3000  # per room
     off, _, _ = update(w, {"place": "Alleppey", "early_checkin": False})
     assert off["facts"]["early_checkin"] is False and off["facts"]["price"]["total"] == 16000  # 2 rooms, no fee

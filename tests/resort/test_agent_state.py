@@ -32,7 +32,9 @@ def test_the_next_step_follows_what_is_known():
     e = Enquiry(place="kanthaloor")
     assert e.next_step == "ask_details" and e.missing == ["check_in", "check_out", "adults"]
     e = full()
-    assert e.missing == [] and e.next_step == "check"  # everything known, no room check yet
+    assert e.missing == [] and e.next_step == "ask_rooms"  # dates and persons known, no room count from the guest yet
+    e.rooms = 2
+    assert e.next_step == "check"  # everything known, no room check yet
     e.checked = {"available": True, "summary": "Room 108, Room 109", "rooms": 2}
     assert e.next_step == "ask_contact"
     e.booking_id, e.link_open = "RB-1D9E49", True
