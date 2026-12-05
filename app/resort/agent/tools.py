@@ -46,6 +46,8 @@ I18N_LANG = {"en": "en", "manglish": "mn", "tanglish": "tn", "hinglish": "hn"}
 ALREADY_SENT = "Already sent to the guest (see sent): never write it again."  # the note's start when a tool sent messages
 SENT_NOTE = "Tell the guest what matters with reply(), using the owner's wording from the prompt."
 UNCHANGED_NOTE = "The stay is unchanged. Answer what the guest asked with reply()."
+# per-person resorts, more than 2 nights (owner's flow step 2): code's own question after the 1-night package
+CUSTOMISED_ASK = "Would you like a customised package? Reply yes or no."
 
 # talk_to_owner(reason): the line for the team. The tool sends the guest nothing: the AI writes the reply itself.
 OWNER_REASONS: dict[str, str] = {
@@ -1196,16 +1198,51 @@ class AgentTools:
         return done(True, facts, SENT_NOTE + (" The old payment link is closed: a new summary and link follow the guest's "
                                               "answer to the extra-bed question." if closed_link else ""))
 
-    def _send_package(self, pkg: dict[str, Any]) -> None:
-        """The package's own words (description, itinerary, food, inclusions) and its photos, sent by code."""
-        self.out.text(f"package:{pkg['id']}", packages.package_text(pkg))
-        if refs := packages.photo_refs_of(pkg):
-            self.out.photos(f"package_photos:{pkg['id']}", refs)
+    def _send_package(self, pkg: dict[str, Any], doc: dict[str, Any], photos: list[str] | None) -> None:
+        """Flow step 6, in the owner's order, sent by code: the header and inclusions, the photos (when a stay is chosen),
+        the itinerary, then the common data (food menu and BBQ line). The owner's words only."""
+        self.out.text(f"package:{pkg['id']}", packages.header_text(pkg))
+        if photos:
+            self.out.photos(f"package_photos:{pkg['id']}", photos)
+        self.out.text(f"itinerary:{pkg['id']}", packages.itinerary_text(pkg))
+        if doc["common_text"].strip():
+            self.out.text("common_data", doc["common_text"].strip())
 
-    def _send_stay(self, stay: dict[str, Any]) -> None:
-        self.out.text(f"stay:{stay['id']}", packages.stay_text(stay))
-        if refs := packages.photo_refs_of(stay):
-            self.out.photos(f"stay_photos:{stay['id']}", refs)
+    def _package_photos(self, prop: Property, doc: dict[str, Any], stay: dict[str, Any]) -> list[str]:
+        """Glimpse photos (the resort's), then the stay's photos, then the common photos: each one only once per chat."""
+        sent = pp.sent_refs(self.bot, self.phone, self.out)
+        refs: list[str] = []
+        for ref in [*prop.photo_urls, *packages.photo_refs_of(stay), *(p["ref"] for p in doc["common_photos"])]:
+            if ref not in sent and ref not in refs:
+                refs.append(ref)
+        return refs
+
+    def _free_units(self, prop: Property, stay: dict[str, Any], ci: date, co: date, own_id: str | None) -> int:
+        """Units of this stay not paid or held by another guest on any of these nights (a live hold or a paid booking)."""
+        now = self.bot.clock.now()
+        taken: set[str] = set()
+        for other in self.bot.repo.list_package_bookings(prop.id):
+            if other["stay_id"] != stay["id"] or other["id"] == own_id:
+                continue
+            if not (other["check_in"] < co.isoformat() and other["check_out"] > ci.isoformat()):
+                continue
+            if other["status"] == "paid" or package_booking.is_live(other, now):
+                taken.update(other.get("units") or [])
+        units, _, _ = packages.capacity(stay)
+        return max(0, units - len(taken))
+
+    def _units_fit(self, prop: Property, stay: dict[str, Any], ci: date, co: date, adults: int,
+                   own_id: str | None) -> str | None:
+        """Why this stay cannot take the group on these dates (no unit free, or the group does not fit the free units),
+        else None. The capacity rule (min and max adults per unit) is packages.allocate."""
+        try:
+            free = self._free_units(prop, stay, ci, co, own_id)
+            if free < 1:
+                return f"no {stay['name']} is free for these dates"
+            packages.allocate(adults, free, *packages.capacity(stay)[1:])
+        except packages.PackageError as exc:
+            return str(exc)
+        return None
 
     def _per_person(self, prop: Property, enq: Enquiry, cur: Enquiry, args: dict[str, Any], ci: date, co: date,
                     adults: int, done: Any) -> dict[str, Any]:
@@ -1215,12 +1252,14 @@ class AgentTools:
         bot = self.bot
         doc = packages.doc_of(prop)
         nights = (co - ci).days
+        if nights > 2:  # owner: only 1 Night / 2 Days and 2 Nights / 3 Days exist; the 1-night package is sent (no price)
+            return self._per_person_long(prop, enq, doc, nights, done)
         said = str(args.get("stay_type") or "").strip()
         stay = packages.stay_for(doc, said or cur.stay_type or "")
+        names = [s["name"] for s in packages.enabled_stays(doc)]
         if said and stay is None:
             enq.stay_type = None
-            return done(False, {"problem": f"'{said}' is not a stay type here",
-                                "stay_types": [s["name"] for s in packages.enabled_stays(doc)]},
+            return done(False, {"problem": f"'{said}' is not a stay type here", "stay_types": names},
                         "Ask which stay the guest wants (stay_types) in one short line; never invent one.")
         pkg = packages.package_for(doc, nights)
         if pkg is None:
@@ -1243,20 +1282,25 @@ class AgentTools:
             package_booking.cancel(bot, pb["id"], bot.clock.now())  # the unpaid booking for the old details is released
             pb = None
             enq.package_booking_id = None
-        enq.bbq_kg, enq.stay_type = bbq_kg, (stay["id"] if stay else None)
-        if changed:
-            enq.package_confirmed = False
-        if enq.package_shown != pkg["id"]:
-            self._send_package(pkg)
-            enq.package_shown = pkg["id"]
-        names = [s["name"] for s in packages.enabled_stays(doc)]
+        bbq = packages.bbq_offer(doc)
         facts = {"per_person": True, "nights": nights, "package": pkg["name"], "stay_types": names,
-                 "bbq_offered": packages.bbq_offer(doc) is not None}
-        if stay is None:
+                 "bbq": {"rate_per_kg": bbq[0], "max_kg": bbq[1]} if bbq else None}
+        if stay is None:  # flow step 3: only the stay question; the package is sent once a stay is chosen
+            enq.bbq_kg, enq.stay_type, enq.package_confirmed = bbq_kg, None, False
             self.out.text("ask_stay", f"Which stay would you like: {' or '.join(names)}?")
             return done(True, {**facts, "stay_asked": True},
-                        "The package and the question 'Which stay would you like?' were sent by code: reply nothing more "
-                        "about them.")
+                        "The question 'Which stay would you like?' was sent by code: reply nothing more about it.")
+        # flow step 4: units free for these dates and the group fits them (a block asks the AI once, with the reason)
+        problem = self._units_fit(prop, stay, ci, co, adults, pb["id"] if pb else None)
+        if problem:
+            enq.stay_type, enq.package_confirmed = None, False
+            others = [s["name"] for s in packages.enabled_stays(doc)
+                      if s["id"] != stay["id"] and self._units_fit(prop, s, ci, co, adults, None) is None]
+            return done(False, {**facts, "stay": stay["name"], "stay_problem": problem, "stay_types_free": others,
+                                "adults": adults},
+                        "This stay cannot be booked for these dates (stay_problem). Say so in one short line in your own "
+                        "words. Offer stay_types_free only when it is not empty, and ask which stay they want. Never price "
+                        "a stay that is not in stay_types_free.")
         try:
             q = packages.quote(doc, prop, pkg, stay, adults, bbq_kg)
         except packages.PackageError as exc:
@@ -1265,10 +1309,24 @@ class AgentTools:
             return done(False, {**facts, "problem": "this package cannot be priced or held yet", "team_alerted": True},
                         "Tell the guest in their language that the team will confirm the price and the availability with "
                         "them; never give an amount.")
-        if cur.stay_type != stay["id"]:
-            self._send_stay(stay)
+        enq.bbq_kg, enq.stay_type = bbq_kg, stay["id"]
+        if changed:
+            enq.package_confirmed = False
+        # flow step 5: the glimpse of the enquiry (code template: dates, nights, adults, stay, rate, total)
         if changed:
             self.out.text("pkg_summary", packages.summary_text(pkg, stay, q, ci, co, prop.adult_min_age))
+        # flow step 6: the package blocks, in the owner's order, once per package; the stay's photos follow a stay change
+        first = enq.package_shown != pkg["id"]
+        if first:
+            self.out.text(f"package:{pkg['id']}", packages.header_text(pkg))
+        if changed or first:
+            if photos := self._package_photos(prop, doc, stay):
+                self.out.photos(f"package_photos:{stay['id']}", photos)
+        if first:
+            self.out.text(f"itinerary:{pkg['id']}", packages.itinerary_text(pkg))
+            if doc["common_text"].strip():
+                self.out.text("common_data", doc["common_text"].strip())
+            enq.package_shown = pkg["id"]
         if pb is not None:  # the package booking made for these details: its payment state drives next_step
             enq.package_booking_id = pb["id"]
             enq.booking_id, enq.link_open = pb["id"], pb["status"] == "hold"
@@ -1279,6 +1337,26 @@ class AgentTools:
                     "The stay and the summary (dates, adults, package, stay, rate per person, total, advance, balance) were "
                     "sent by code. Ask the guest to confirm in one short line; do not repeat the amounts. When they say yes "
                     "(and you have their name and mobile number): confirm_package.")
+
+    def _per_person_long(self, prop: Property, enq: Enquiry, doc: dict[str, Any], nights: int, done: Any) -> dict[str, Any]:
+        """Flow step 2, more than 2 nights: the 1 Night / 2 Days package is sent, then the customised question (sent by code
+        in the next message). No stay is priced or held here. A yes is answered with the team's numbers (talk_to_owner)."""
+        pkg = packages.package_for(doc, 1)
+        enq.stay_type, enq.package_confirmed = None, False
+        if pkg is None:
+            return done(True, {"per_person": True, "nights": nights, "package": None,
+                               "nights_with_a_package": packages.nights_offered(doc)},
+                        "No package covers these nights: say so in your own words, offer nights_with_a_package, or call "
+                        "talk_to_owner. Invent no package and no price.")
+        facts = {"per_person": True, "nights": nights, "more_than_two_nights": True,
+                 "packages_offered": [p["name"] for p in packages.enabled_packages(doc)], "package_sent": pkg["name"]}
+        if enq.package_shown != pkg["id"]:
+            self._send_package(pkg, doc, None)
+            enq.package_shown = pkg["id"]
+            self.out.text("customised_ask", CUSTOMISED_ASK)
+        return done(True, facts, "Say in one short line that the packages available are packages_offered and that the "
+                                 "1 Night / 2 Days package was sent. Quote no price. If the guest says yes to a customised "
+                                 "package, call talk_to_owner: the team's numbers come back; give them once.")
 
     def confirm_package(self, args: dict[str, Any]) -> dict[str, Any]:
         """One guest's confirmation at a time: the per-guest lock makes a second 'yes' wait for the first, then see its
@@ -1638,10 +1716,15 @@ class AgentTools:
         items = [{"name": f["label"], "value": f["value"], "description": f.get("description", "")}
                  for sec in (doc or {}).get("sections", []) if sec.get("enabled") and sec["title"].strip().lower() == "add-ons"
                  for f in sec.get("fields", []) if f.get("enabled") and f.get("value")]
-        if not items:
+        jeep = (doc or {}).get("jeep") or {}  # Jeep Safari: the stored rate per jeep and the people it holds
+        facts: dict[str, Any] = {"add_ons": items}
+        if jeep.get("enabled") and jeep.get("rate") and jeep.get("capacity"):
+            facts["jeep_safari"] = {"rate_per_jeep": jeep["rate"], "people_per_jeep": jeep["capacity"]}
+        if not items and "jeep_safari" not in facts:
             return self._result(False, {"problem": "no add-ons saved"}, start, enq, "Say no add-on is offered.")
-        return self._result(True, {"add_ons": items}, start, enq,
-                            "Quote the owner's value exactly. An add-on is not part of the package total.")
+        return self._result(True, facts, start, enq,
+                            "Quote the owner's value exactly, and the jeep_safari rate and capacity when they are in facts. "
+                            "An add-on is not part of the package total.")
 
     def get_price(self, args: dict[str, Any]) -> dict[str, Any]:
         """The price of the known stay (or the stay on the open payment link) from the dashboard rates now. It only
