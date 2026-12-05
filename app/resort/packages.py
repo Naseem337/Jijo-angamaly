@@ -11,6 +11,8 @@ Nothing here talks to WhatsApp or the database.
 
 from __future__ import annotations
 
+import copy
+import re
 import secrets
 from datetime import date
 from typing import Any
@@ -511,3 +513,233 @@ def summary_text(pkg: dict[str, Any], stay: dict[str, Any], q: dict[str, Any], c
               f"Balance at check-in - {q['balance']:,}", "",
               "Please reply to confirm, and we will send the payment link."]
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------- one Save All for the whole editor
+
+_NESTED_KEY = re.compile(r"^([A-Za-z_]+)((?:\[[^\[\]]*\])+)$")
+
+
+def parse_nested(pairs: list[tuple[str, str]]) -> dict[str, Any]:
+    """Turns the editor's field names into a tree: pk[PK-1][days][DY-2][title] -> {"pk": {"PK-1": {"days": {...}}}}.
+    Names without brackets (csrf, base_version) are not part of the editor and are ignored here."""
+    tree: dict[str, Any] = {}
+    for key, value in pairs:
+        match = _NESTED_KEY.match(key)
+        if not match:
+            continue
+        path = [match.group(1)] + re.findall(r"\[([^\[\]]*)\]", match.group(2))
+        node = tree
+        for part in path[:-1]:
+            node = node.setdefault(part, {})
+        node[path[-1]] = value
+    return tree
+
+
+def _pos(row: dict[str, Any]) -> int:
+    try:
+        return int(row.get("pos", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _rows(tree: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Rows in the order the owner left them (the position each row was given before saving)."""
+    if not isinstance(tree, dict):
+        return []
+    return sorted(((k, v) for k, v in tree.items() if isinstance(v, dict)), key=lambda kv: _pos(kv[1]))
+
+
+def _is_new(item_id: str) -> bool:
+    return item_id.startswith("new-")
+
+
+def _check(errors: list[str], label: str, fn: Any) -> Any:
+    try:
+        return fn()
+    except ValueError as exc:
+        errors.append(f"{label}: {exc}")
+        return None
+
+
+def _photos_of(row: dict[str, Any], label: str, usable: Any, errors: list[str]) -> list[dict[str, str]]:
+    """Photo rows in the order the owner left them. A photo must already be saved, or uploaded in this editor."""
+    out: list[dict[str, str]] = []
+    for _, prow in _rows(row.get("photos")):
+        ref = _text(prow, "ref", 200)
+        if not ref:
+            continue
+        if not usable(ref):
+            errors.append(f"{label}: a photo is no longer available. Upload it again.")
+            continue
+        out.append({"ref": ref, "caption": _text(prow, "caption", 200)})
+    return out
+
+
+def _sections_of(tree: dict[str, Any], old: list[dict[str, Any]], ids: dict[str, str], usable: Any,
+                 errors: list[str]) -> list[dict[str, Any]]:
+    """Custom sections and their fields, in the order the owner left them. Values are checked like every other field."""
+    old_by_id = {s["id"]: s for s in old}
+    out: list[dict[str, Any]] = []
+    for key, srow in _rows(tree.get("sec")):
+        if _is_new(key):
+            sec = _new_section("")
+            sec["id"] = new_id("SC")
+            ids[key] = sec["id"]
+        elif key in old_by_id:
+            sec = copy.deepcopy(old_by_id[key])
+        else:
+            errors.append("A section no longer exists. Reload the page and try again.")
+            continue
+        title = _text(srow, "title", 80)
+        if not title:
+            errors.append("A section needs a title.")
+        label = title or "Section"
+        old_fields = {f["id"]: f for f in sec.get("fields", [])}
+        fields: list[dict[str, Any]] = []
+        for fkey, frow in _rows(srow.get("fields")):
+            if _is_new(fkey):
+                field_id = new_id("FD")
+                ids[fkey] = field_id
+                base_type = "text"
+            elif fkey in old_fields:
+                field_id = fkey
+                base_type = old_fields[fkey].get("type", "text")
+            else:
+                errors.append(f"{label}: a field no longer exists. Reload the page and try again.")
+                continue
+            flabel = _text(frow, "label", 80)
+            if not flabel:
+                errors.append(f"{label}: a field needs a label.")
+            kind = _text(frow, "type", 20) or base_type
+            if kind not in FIELD_TYPES:
+                errors.append(f"{label}: the field type must be text, number, price, image or document.")
+            if kind in ("number", "price"):
+                value = _check(errors, f"{label}: {flabel or 'field'}", lambda: _required(frow, "value", 0, 10_000_000))
+                value = 0 if value is None else value
+            elif kind == "image":
+                value = _text(frow, "value", 200)
+                if value and not usable(value):
+                    errors.append(f"{label}: the image for '{flabel}' is no longer available. Upload it again.")
+            else:
+                value = _text(frow, "value", 2000)
+            fields.append({"id": field_id, "label": flabel, "type": kind, "value": value,
+                           "description": _text(frow, "description", 600), "enabled": frow.get("enabled") == "on"})
+        sec.update(title=title, enabled=srow.get("enabled") == "on", fields=fields)
+        out.append(sec)
+    return out
+
+
+def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None) -> tuple[dict[str, Any], dict[str, str], list[str]]:
+    """Builds the complete new package content from the editor's state. Returns (new doc, ids given to new rows, errors).
+    Nothing is changed in `doc`. Rows missing from the tree are removed. `usable_ref(ref)` tells whether a photo uploaded
+    in this editor exists; photos already saved are always usable. If there are any errors the caller must not save."""
+    errors: list[str] = []
+    ids: dict[str, str] = {}
+    old_refs = all_refs(doc)
+
+    def usable(ref: str) -> bool:
+        return ref in old_refs or bool(usable_ref and usable_ref(ref))
+
+    old_stays = {s["id"]: s for s in doc["stays"]}
+    new_stays: list[dict[str, Any]] = []
+    for key, row in _rows(tree.get("st")):
+        if _is_new(key):
+            stay = _new_stay("")
+            stay["id"] = ids[key] = new_id("ST")
+        elif key in old_stays:
+            stay = copy.deepcopy(old_stays[key])
+        else:
+            errors.append("A stay type no longer exists. Reload the page and try again.")
+            continue
+        name = _text(row, "name", 80)
+        if not name:
+            errors.append("A stay type needs a name.")
+        lo, hi = _check(errors, f"{name or 'Stay type'}: minimum adults", lambda: _opt(row, "min_adults", 1, 100)), \
+            _check(errors, f"{name or 'Stay type'}: maximum adults", lambda: _opt(row, "max_adults", 1, 100))
+        if lo is not None and hi is not None and hi < lo:
+            errors.append(f"{name or 'Stay type'}: maximum adults cannot be less than the minimum.")
+        stay.update(name=name, kind=_text(row, "kind", 40), description=_text(row, "description", 2000),
+                    units=_check(errors, f"{name or 'Stay type'}: units", lambda: _opt(row, "units", 0, 10_000)),
+                    min_adults=lo, max_adults=hi,
+                    max_children=_check(errors, f"{name or 'Stay type'}: maximum children",
+                                        lambda: _opt(row, "max_children", 0, 100)),
+                    amenities=_lines(row, "amenities"), inclusions=_lines(row, "inclusions"),
+                    conditions=_lines(row, "conditions"), enabled=row.get("enabled") == "on")
+        # The editor always sends "photos_listed" with its photo rows. A request without it keeps the saved photos.
+        stay["photos"] = _photos_of(row, name or "Stay type", usable, errors) if "photos_listed" in row else stay.get("photos", [])
+        new_stays.append(stay)
+    stay_ids = {s["id"] for s in new_stays}
+
+    old_pk = {p["id"]: p for p in doc["packages"]}
+    new_pk: list[dict[str, Any]] = []
+    for key, row in _rows(tree.get("pk")):
+        if _is_new(key):
+            pkg = _new_package("", 1)
+            pkg["id"] = ids[key] = new_id("PK")
+        elif key in old_pk:
+            pkg = copy.deepcopy(old_pk[key])
+        else:
+            errors.append("A package no longer exists. Reload the page and try again.")
+            continue
+        name = _text(row, "name", 80)
+        if not name:
+            errors.append("A package needs a name.")
+        label = name or "Package"
+        rates: dict[str, int] = {}
+        raw_rates = row.get("rate") if isinstance(row.get("rate"), dict) else {}
+        for stay_key, value in raw_rates.items():
+            stay_id = ids.get(stay_key, stay_key)
+            if stay_id not in stay_ids:
+                continue  # a rate for a stay type that was removed is dropped with it
+            rate = _check(errors, f"{label}: rate for stay type", lambda: _opt({"v": value}, "v", 0, 10_000_000))
+            if rate:
+                rates[stay_id] = rate
+        itinerary: list[dict[str, Any]] = []
+        old_days = {d["id"]: d for d in pkg.get("itinerary", [])}
+        for dkey, drow in _rows(row.get("days")):
+            if _is_new(dkey):
+                day = {"id": ids[dkey] if dkey in ids else new_id("DY"), "title": "", "items": []}
+                ids[dkey] = day["id"]
+            elif dkey in old_days:
+                day = {"id": dkey, "title": "", "items": []}
+                old_items = {i["id"]: i for i in old_days[dkey]["items"]}
+            else:
+                errors.append(f"{label}: a day no longer exists. Reload the page and try again.")
+                continue
+            day["title"] = _text(drow, "title", 120) or f"Day {len(itinerary) + 1}"
+            for ikey, irow in _rows(drow.get("items")):
+                if _is_new(ikey):
+                    item_id = ids[ikey] = new_id("IT")
+                elif not (dkey in old_days and ikey in old_items):
+                    errors.append(f"{label}: an activity no longer exists. Reload the page and try again.")
+                    continue
+                else:
+                    item_id = ikey
+                item_name = _text(irow, "name", 120)
+                if not item_name:
+                    errors.append(f"{label}: an activity needs a name.")
+                day["items"].append({"id": item_id, "name": item_name, "description": _text(irow, "description", 600)})
+            itinerary.append(day)
+        pkg.update(name=name, rates=rates, itinerary=itinerary,
+                   nights=_check(errors, f"{label}: nights", lambda: _required(row, "nights", 1, MAX_NIGHTS)),
+                   advance_pct=_check(errors, f"{label}: advance", lambda: _opt(row, "advance_pct", 1, 100)),
+                   description=_text(row, "description", 2000), food=_text(row, "food", 1000),
+                   inclusions=_lines(row, "inclusions"), exclusions=_lines(row, "exclusions"),
+                   conditions=_lines(row, "conditions"), enabled=row.get("enabled") == "on")
+        pkg["photos"] = _photos_of(row, label, usable, errors) if "photos_listed" in row else pkg.get("photos", [])
+        new_pk.append(pkg)
+
+    bbq_row = tree.get("bbq") if isinstance(tree.get("bbq"), dict) else {}
+    rate = _check(errors, "BBQ rate", lambda: _opt(bbq_row, "rate_per_kg", 1, 10_000_000))
+    limit = _check(errors, "BBQ limit", lambda: _opt(bbq_row, "max_kg", 1, 1000))
+    if (rate is None) != (limit is None) and not errors:
+        errors.append("BBQ: enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
+    # The editor always sends "sections_listed" with its sections. A request without it keeps the saved sections.
+    listed = isinstance(tree.get("sec"), dict) and "_listed" in tree["sec"]
+    new_secs = _sections_of(tree, doc["sections"], ids, usable, errors) if listed else copy.deepcopy(doc["sections"])
+    new_doc = {"packages": new_pk, "stays": new_stays, "sections": new_secs,
+               "bbq": {"rate_per_kg": rate, "max_kg": limit} if rate and limit else {}}
+    if not errors:
+        errors.extend(msg for _, msg in problems_of(new_doc))  # an enabled item must be complete (same rule as before)
+    return new_doc, ids, errors

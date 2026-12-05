@@ -33,18 +33,18 @@
     <button class="btn primary">Apply</button><a class="btn ghost" href="{{ BASE }}/bookings?property_id=">Clear</a></div></details>
 </form>
 
-<div class="mg-table"><table><thead><tr><th>Guest</th><th>Stay</th><th>Room</th><th>Guests</th><th>Status</th><th class="r">Amount</th><th>Booked on</th><th></th></tr></thead><tbody>
+<div class="mg-table card-cards"><table><thead><tr><th>Guest</th><th>Stay</th><th>Room</th><th>Guests</th><th>Status</th><th class="r">Amount</th><th>Booked on</th><th></th></tr></thead><tbody>
 {% for b in items %}
 <tr class="click" data-href="{{ BASE }}/bookings/{{ b.id }}">
-  <td><div class="mg-who"><span class="mg-av">{{ (b.guest_name or '?')[:1]|upper }}</span><div><b>{{ b.guest_name or 'Guest' }}</b><small>{{ b.guest_phone }}</small></div></div></td>
-  <td>{{ b.check_in.strftime('%d %b') }} → {{ b.check_out.strftime('%d %b %Y') }}<small class="block">{{ b.nights }} night{{ 's' if b.nights != 1 }}</small></td>
-  <td>{{ rooms[b.room_type_id].name if b.room_type_id in rooms else '' }}{% if b.rooms > 1 %} × {{ b.rooms }}{% endif %}{% if b.room_numbers %}<small class="block">#{{ b.room_numbers }}</small>{% endif %}</td>
-  <td>{{ b.adults + b.children }}</td>
-  <td>{{ pill(b.status) }}</td>
-  <td class="r"><b>{{ b.total|rupees }}</b>{% if b.paid_amount %}<small class="block">{{ b.paid_amount|rupees }} paid</small>{% else %}<small class="block">Unpaid</small>{% endif %}</td>
-  <td>{{ b.created_at|ist('%d %b %Y · %I:%M %p') }}</td>
-  <td class="r"><a class="mg-dots" href="{{ BASE }}/bookings/{{ b.id }}" aria-label="Open">•••</a></td></tr>
-{% else %}<tr><td colspan="8">{{ empty("No bookings match", "book", BASE ~ "/bookings/new", "Create a booking") }}</td></tr>{% endfor %}
+  <td class="card-main"><div class="mg-who"><span class="mg-av">{{ (b.guest_name or '?')[:1]|upper }}</span><div><b>{{ b.guest_name or 'Guest' }}</b><small>{{ b.guest_phone }}</small></div></div></td>
+  <td data-label="Stay">{{ b.check_in.strftime('%d %b') }} → {{ b.check_out.strftime('%d %b %Y') }}<small class="block">{{ b.nights }} night{{ 's' if b.nights != 1 }}</small></td>
+  <td data-label="Room">{{ rooms[b.room_type_id].name if b.room_type_id in rooms else '' }}{% if b.rooms > 1 %} × {{ b.rooms }}{% endif %}{% if b.room_numbers %}<small class="block">#{{ b.room_numbers }}</small>{% endif %}</td>
+  <td data-label="Guests">{{ b.adults + b.children }}</td>
+  <td data-label="Status">{{ pill(b.status) }}</td>
+  <td class="r" data-label="Amount"><b>{{ b.total|rupees }}</b>{% if b.paid_amount %}<small class="block">{{ b.paid_amount|rupees }} paid</small>{% else %}<small class="block">Unpaid</small>{% endif %}</td>
+  <td data-label="Booked on">{{ b.created_at|ist('%d %b %Y · %I:%M %p') }}</td>
+  <td class="r card-act"><a class="mg-dots" href="{{ BASE }}/bookings/{{ b.id }}" aria-label="Open booking">•••</a></td></tr>
+{% else %}<tr><td colspan="8" class="card-empty">{{ empty("No bookings match", "book", BASE ~ "/bookings/new", "Create a booking") }}</td></tr>{% endfor %}
 </tbody></table>
 <div class="mg-foot"><span>{{ items|length }} of {{ match_count }}{% if pages > 1 %} · page {{ page_no }} of {{ pages }}{% endif %}</span>
   {% if pages > 1 %}<span class="mg-pager">{% if page_no > 1 %}<a class="btn sm" href="?{{ page_query }}{{ '&' if page_query }}page={{ page_no - 1 }}">‹ Previous</a>{% endif %}{% if page_no < pages %}<a class="btn sm" href="?{{ page_query }}{{ '&' if page_query }}page={{ page_no + 1 }}">Next ›</a>{% endif %}</span>{% endif %}

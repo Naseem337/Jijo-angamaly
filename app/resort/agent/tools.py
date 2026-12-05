@@ -148,6 +148,11 @@ TOOL_SCHEMAS = [
         "is sent or changed. No stay known yet: it returns what is missing (form_reason price).",
         {"type": "object", "properties": {"language": LANGUAGE_FIELD}}),
     ToolSpec(
+        "get_add_ons",
+        "Per-person resorts only: the owner's add-ons (e.g. Jeep Safari) with the owner's exact text and price. Call it ONLY "
+        "when the guest asks about an add-on. An add-on is never part of the package total: say so when you quote it.",
+        {"type": "object", "properties": {"language": LANGUAGE_FIELD}}),
+    ToolSpec(
         "get_price",
         "Every question about price, rate, cost, total or advance (e.g. 'cost of the cottage'). Answers for the stay "
         "already given (or on the open link): the amounts come back in facts. No stay known yet: it returns what is "
@@ -1622,6 +1627,22 @@ class AgentTools:
 
     # ------------------------------------------------------------------ get_price
 
+    def add_ons(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The enabled items of the owner's "Add-ons" section in the package editor (e.g. Jeep Safari), exactly as saved.
+        Facts only: nothing is added to the package total and nothing is booked."""
+        bot, phone = self.bot, self.phone
+        start = len(self.out.keys)
+        enq = Enquiry.load(bot.repo, phone)
+        prop = bot.repo.get_property(enq.place) if enq.place else None
+        doc = packages.doc_of(prop) if prop is not None else None
+        items = [{"name": f["label"], "value": f["value"], "description": f.get("description", "")}
+                 for sec in (doc or {}).get("sections", []) if sec.get("enabled") and sec["title"].strip().lower() == "add-ons"
+                 for f in sec.get("fields", []) if f.get("enabled") and f.get("value")]
+        if not items:
+            return self._result(False, {"problem": "no add-ons saved"}, start, enq, "Say no add-on is offered.")
+        return self._result(True, {"add_ons": items}, start, enq,
+                            "Quote the owner's value exactly. An add-on is not part of the package total.")
+
     def get_price(self, args: dict[str, Any]) -> dict[str, Any]:
         """The price of the known stay (or the stay on the open payment link) from the dashboard rates now. It only
         answers: the Enquiry, the booking and the payment link are never changed, and the room is never switched."""
@@ -2274,7 +2295,7 @@ class AgentTools:
 
     def call(self, name: str, args: dict[str, Any] | None) -> dict[str, Any]:
         """Run one tool the AI asked for. An unknown name or a crash is a normal result, never an exception."""
-        handlers = {"update_enquiry": self.update_enquiry, "get_price": self.get_price,
+        handlers = {"update_enquiry": self.update_enquiry, "get_price": self.get_price, "get_add_ons": self.add_ons,
                     "compare_rooms": self.compare_rooms, "send_photos": self.send_photos,
                     "send_map": self.send_map, "send_details": self.send_details,
                     "owner_answer": self.owner_answer,
