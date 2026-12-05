@@ -181,7 +181,7 @@ def test_property_with_bookings_cannot_be_deleted(env):
 def test_policy_after_booking_message_and_five_retention_rows_are_saved(env):
     repo, app, (p1, _, _, _) = env
     client, token = login(app)
-    post(client, token, f"/properties/{p1.id}", name="Pozhiyoram Resort", advance_pct="50", active="on", gst_pct="0", checkin_time="14:00", checkout_time="11:00", invoice_prefix="PZR", adult_min_age="6",
+    post(client, token, f"/properties/{p1.id}", name="Pozhiyoram Resort", advance_pct="50", active="on", gst_pct="0", checkin_time="14:00", checkout_time="11:00", invoice_prefix="PZR", adult_min_age="6", pricing_basis="room",
          policies="*Cancellation Policy*\n7+ days: 10%", stay_info="Wifi - Pozhiyoram\nPass - x",
          cp_days_1="7", cp_pct_1="10", cp_days_2="3", cp_pct_2="25", cp_days_3="2", cp_pct_3="50",
          cp_days_4="0", cp_pct_4="100", cp_days_5="30", cp_pct_5="5")

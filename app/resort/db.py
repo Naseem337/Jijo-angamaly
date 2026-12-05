@@ -151,6 +151,7 @@ def _iso(value: datetime | None) -> str | None:
 
 OWNER_RULE_ADULT_AGE = 6  # the owner's rule (2026-11-24): adults are persons above 6 years. Kept once, then editable.
 OWNER_RULE_ADULTS_PER_ROOM = 2  # the room rule the code had before it was saved per room (default 2 adults per room)
+OWNER_PRICING_BASIS = "room"  # the charge every property had before the owner could choose (per room per night)
 
 
 def _keep_owner_rules_once(repo: "ResortRepo") -> None:
@@ -162,6 +163,9 @@ def _keep_owner_rules_once(repo: "ResortRepo") -> None:
             data = json.loads(row["data"])
             if "adult_min_age" not in data:
                 data["adult_min_age"] = OWNER_RULE_ADULT_AGE
+                db.execute("UPDATE properties SET data=? WHERE id=?", (json.dumps(data), row["id"]))
+            if "pricing_basis" not in data:  # the charge that was in force before the option existed: per room
+                data["pricing_basis"] = OWNER_PRICING_BASIS
                 db.execute("UPDATE properties SET data=? WHERE id=?", (json.dumps(data), row["id"]))
         for row in db.execute("SELECT id, data FROM room_types").fetchall():
             data = json.loads(row["data"])
@@ -360,7 +364,7 @@ class ResortRepo:
 
     def list_room_types(self, property_id: str, active_only: bool = True) -> list[RoomType]:
         rows = self._all("SELECT data FROM room_types WHERE property_id=? ORDER BY rowid", (property_id,))
-        types = sorted((RoomType(**json.loads(r["data"])) for r in rows), key=lambda t: t.priority)  # ties: order added
+        types = sorted((RoomType(**json.loads(r["data"])) for r in rows), key=lambda t: (t.priority is None, t.priority or 0))  # ties: order added; unset priority last
         return [t for t in types if t.active or not active_only]
 
     def delete_room_type(self, room_type_id: str) -> None:

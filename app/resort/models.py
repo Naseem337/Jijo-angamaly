@@ -35,6 +35,8 @@ class Property:
     # Kanthalloor package payment links: minutes before an unpaid hold (and its link) ends. Set in the dashboard, saved
     # with each package booking. None = not set: package payment links are refused until the owner saves it.
     package_link_minutes: int | None = None
+    # what the nightly rate is multiplied by: "room" (per room) or "person" (per adult). None = not saved: no price is made
+    pricing_basis: str | None = None
     gst_pct: int | None = None  # saved in the dashboard (0 = rates already include GST); None = not saved yet
     address: str = ""
     map_url: str = ""
@@ -74,18 +76,18 @@ PER_PERSON = "per_person"
 class RoomType:
     property_id: str
     name: str
-    units: int = 1  # how many of these rooms the property has
+    units: int | None = None  # how many of these rooms the property has (owner, dashboard); None = not saved yet
     # Room capacity, saved in the dashboard. None = not saved yet: the room type is not offered until it is set.
     max_adults: int | None = None  # the most adults one room takes
     adults_per_room_default: int | None = None  # adults put in each room by default (the guest may ask for fewer rooms)
     max_children: int | None = None  # per room
     max_occupancy: int | None = None  # adults + children per room
-    base_rate: int = 0  # per room per night, rupees
+    base_rate: int | None = None  # per room per night, rupees (owner, dashboard); None = not saved yet
     weekend_rate: int | None = None  # Fri and Sat nights, if different
     description: str = ""
     amenities: str = ""
     photo_urls: list[str] = field(default_factory=list)
-    priority: int = 1  # 1 = offered first; the bot offers only the top-priority room type that is free and fits
+    priority: int | None = None  # owner's offer order: 1 = offered first; None = not saved yet (room not offered)
     # % of this category's total paid online to confirm. Set in the dashboard per category. None = not set: no payment
     # link is made for this category until it is (never a default).
     advance_pct: int | None = None

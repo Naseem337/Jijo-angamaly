@@ -22,6 +22,14 @@ from app.resort.chat import parse_stay
 from app.resort.i18n import HN, MN, S, TN, t
 from owner_settings import RoomType
 
+
+@pytest.fixture(autouse=True)
+def owners_saved_three_adults_per_room(world):
+    """This file tests the rule for a room that holds three adults: the owner's saved 'Max adults per room' is 3 here."""
+    w = world
+    deluxe = w.repo.get_room_type(w.deluxe.id)
+    w.deluxe = w.repo.save_room_type(RoomType(**{**deluxe.__dict__, "max_adults": 3}))  # tests read the saved copy
+
 STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12"}
 QUESTION = "Do you need an extra bed?"
 NEW_FORM = "Please share these details:\n\nCheck in :\nCheck out :\nNumber of adults (above 6 years) :\nNumber of rooms:"
@@ -43,7 +51,7 @@ def update(w, **args):
 @pytest.mark.parametrize("adults, rooms, threes", [(3, 1, 1), (3, 2, 0), (4, 2, 0), (5, 2, 1), (6, 2, 2), (6, 3, 0),
                                                    (7, 3, 1), (9, 3, 3), (2, 1, 0), (1, 1, 0), (4, 1, 1), (0, 1, 0)])
 def test_rooms_with_three_adults(adults, rooms, threes):
-    assert av.rooms_with_three(adults, rooms) == threes
+    assert av.rooms_above_default(adults, rooms, 2) == threes  # the default adults per room is 2 in these fixtures
 
 
 def test_two_per_room_by_default_three_when_fewer_rooms_are_chosen_never_more(world):
@@ -54,7 +62,7 @@ def test_two_per_room_by_default_three_when_fewer_rooms_are_chosen_never_more(wo
     assert av.plan_rooms(rt, 4, 0, 2, wanted=1) is None  # max 3 adults per room
     assert av.plan_rooms(rt, 5, 0, 2, wanted=2) == (2, 0) and av.plan_rooms(rt, 7, 0, 2, wanted=2) is None
     big = RoomType(rt.property_id, "Suite", units=3, max_adults=6, max_occupancy=6)  # a big room is still 3 at most
-    assert av.room_cap(big) == 3 and av.plan_rooms(big, 4, 0, 3, wanted=1) is None
+    assert av.room_cap(big) == 6 and av.plan_rooms(big, 4, 0, 3, wanted=1) == (1, 0)  # the owner saved 6 adults for it
     small = RoomType(rt.property_id, "Single", units=3, max_adults=1, max_occupancy=1)
     assert av.base_per_room(small) == 1 and av.room_cap(small) == 1
     assert av.fewest_rooms([rt], 4, 0) == 2 and av.fewest_rooms([rt], 9, 0) == 3 and av.fewest_rooms([], 4, 0) == 0
@@ -86,7 +94,7 @@ def test_agent_3_adults_1_room_asks_the_question_and_waits(world):
     w = world
     result, texts = update(w, adults=3, rooms=1)
     assert result["facts"]["rooms"] == 1 and result["facts"]["rooms_offered"] == "1 Deluxe"
-    assert result["sent"] == ["room_label"] and result["facts"]["extra_beds_max"] == 1  # the AI asks QUESTION
+    assert result["sent"] == ["rooms_ok", "wait:3", "room_label"] and result["facts"]["extra_beds_max"] == 1  # the AI asks QUESTION
     assert "ask_contact" not in texts and result["next_step"] == "ask_extra_bed" and result["facts"]["extra_bed_question"]
     assert result["facts"]["price"]["total"] == 8000  # nothing added by itself
     # the booking waits for the answer
@@ -103,7 +111,7 @@ def test_agent_yes_adds_the_extra_bed_charged_per_bed_per_night(world):
     w = world
     update(w, adults=3, rooms=1)
     result, texts = update(w, adults=3, rooms=1, extra_beds=1)
-    assert result["sent"] == [] and result["next_step"] == "ask_contact"
+    assert result["sent"] == ["rooms_line", "ask_contact"] and result["next_step"] == "ask_contact"
     assert result["facts"]["extra_beds"] == 1 and result["facts"]["price"]["total"] == 9000  # 8000 + 500 x 1 bed x 2 nights
     made, texts = agent(w, {"guest_name": "Asha", "mobile": "same"}, "create_booking")
     assert made["ok"] and "1 Extra Bed x 500/Night x 2 Nights = 1,000" in texts["summary"] and "Total Cost - 9,000" in texts["summary"]
@@ -115,16 +123,17 @@ def test_agent_no_keeps_the_room_as_is_with_no_charge(world):
     w = world
     update(w, adults=3, rooms=1)
     result, texts = update(w, adults=3, rooms=1, extra_beds=0)
-    assert result["sent"] == [] and result["next_step"] == "ask_contact"
+    assert result["sent"] == ["rooms_line", "ask_contact"] and result["next_step"] == "ask_contact"
     assert result["facts"]["extra_beds"] == 0 and result["facts"]["price"]["total"] == 8000
     made, texts = agent(w, {"guest_name": "Asha", "mobile": "same"}, "create_booking")
     assert made["ok"] and "Extra Bed" not in texts["summary"] and w.repo.list_bookings(phone=GUEST)[0].total == 8000
 
 
-def test_agent_4_adults_1_room_is_not_allowed(world):
+def test_agent_4_adults_1_room_is_one_family_suite_because_the_owner_saved_4_adults_for_it(world):
+    # the Family Suite is saved with max 4 adults: one Family Suite is a valid room for 4 (never refused by a fixed 3)
     result, texts = update(world, adults=4, rooms=1)
-    assert result["facts"]["min_rooms_for_persons"] == 2
-    assert result["facts"]["rooms"] == 2 and "ask_extra_bed" not in texts  # 2 + 2: no room holds 3
+    assert result["facts"]["rooms"] == 1 and result["facts"]["rooms_offered"] == "1 Family Suite"
+    assert "min_rooms_for_persons" not in result["facts"] and "Family Suite" in result["facts"]["rooms_offered"]
 
 
 def test_agent_5_adults_2_rooms_asks_the_question_once(world):
@@ -134,7 +143,7 @@ def test_agent_5_adults_2_rooms_asks_the_question_once(world):
     again, _ = update(w, adults=5, rooms=2)
     assert again["sent"] == []  # never twice
     answered, texts = update(w, adults=5, rooms=2, extra_beds=1)  # one room has 3 adults
-    assert answered["facts"]["price"]["total"] == 16000 + 1000 and answered["sent"] == []
+    assert answered["facts"]["price"]["total"] == 16000 + 1000 and answered["sent"] == ["rooms_line", "ask_contact"]
 
 
 HOW_MANY = "How many extra beds do you need?"
@@ -180,10 +189,10 @@ def test_how_many_question_is_in_every_language(world):
 
 def test_agent_a_bed_the_guest_asks_for_is_added_and_charged_without_a_question(world):
     w = world
-    result, texts = update(w, adults=2, extra_beds=1)  # 2 adults, 1 room, they want a bed
+    result, texts = update(w, adults=2, rooms=1, extra_beds=1)  # 2 adults, 1 room, they want a bed
     assert result["facts"]["extra_beds"] == 1 and result["facts"]["price"]["total"] == 9000
-    assert "ask_extra_bed" not in texts and result["sent"] == ["room_label"] and not result["facts"]["extra_bed_question"]
-    too_many, texts = update(w, adults=2, extra_beds=2)  # at most one per room
+    assert "ask_extra_bed" not in texts and result["sent"][-1] == "room_label" and not result["facts"]["extra_bed_question"]
+    too_many, texts = update(w, adults=2, rooms=1, extra_beds=2)  # at most one per room
     assert not too_many["ok"] and "at most one extra bed per room" in too_many["facts"]["problem"] and texts == {}
 
 
@@ -249,7 +258,7 @@ def test_agent_a_layout_change_after_the_link_and_the_answer_no_makes_a_new_link
     done, texts = update(w, adults=3, rooms=1, extra_beds=0)
     assert done["sent"][-2:] == ["summary", "pay"] and "Extra Bed" not in texts["summary"]
     assert [b for b in w.repo.list_bookings(phone=GUEST) if b.status == "hold"][0].total == 8000
-    assert w.repo.get_booking(old.id).status == "expired"
+    assert w.repo.get_booking(old.id).status == "cancelled"
 
 
 def test_agent_a_change_that_needs_no_question_still_relinks_at_once(world):
@@ -258,7 +267,7 @@ def test_agent_a_change_that_needs_no_question_still_relinks_at_once(world):
     hold(w)
     old = w.repo.list_bookings(phone=GUEST)[0]
     result, texts = update(w, adults=4)  # 2 + 2: no room holds 3, no question
-    assert result["sent"][-2:] == ["summary", "pay"] and w.repo.get_booking(old.id).status == "expired"
+    assert result["sent"][-2:] == ["summary", "pay"] and w.repo.get_booking(old.id).status == "cancelled"
 
 
 def test_agent_the_same_stay_as_the_open_link_closes_nothing(world):
@@ -275,7 +284,7 @@ def test_agent_the_same_stay_as_the_open_link_closes_nothing(world):
 
 def test_the_form_asks_for_adults_above_6_years(world):
     w = world
-    assert t("form", "en") == NEW_FORM and all(t("form", lang) == NEW_FORM for lang in ("ml", "ta", "hi", "mn", "tn", "hn"))
+    assert t("form", "en", age=6) == NEW_FORM and all(t("form", lang, age=6) == NEW_FORM for lang in ("ml", "ta", "hi", "mn", "tn", "hn"))
     result, texts = agent(w, {"place": "Alleppey"})  # the AI writes the form from form_lines (prompt)
     assert result["facts"]["form_lines"] == NEW_FORM.split("\n")[2:]
     result, texts = agent(w, {"place": "Alleppey", "check_in": "2026-11-10"})  # missing-lines logic is the same
@@ -297,20 +306,22 @@ def test_no_children_question_anywhere(world):
             for text in table.get(key, {}).values():
                 assert "child" not in text.lower() and "kid" not in text.lower(), (key, text)
     prompt = build_system_prompt(w.bot, GUEST, Enquiry())
-    assert "Adults above 6 years only" in prompt and "never ask about children" in prompt
+    assert "Adults only (above the age limit" in prompt and "children" in prompt
     assert "Number of children" not in prompt and "Number of persons" not in prompt
     result, texts = update(w, adults=2)
     assert "children" not in result["facts"] and "child" not in json.dumps(result).lower()
 
 
-def test_the_rooms_sentences_never_say_a_third_person_needs_an_extra_bed():
+def test_the_rooms_sentences_never_say_a_third_person_needs_an_extra_bed(world):
     for table in (S, {k: {"x": v} for k, v in MN.items()}, {k: {"x": v} for k, v in TN.items()},
                   {k: {"x": v} for k, v in HN.items()}):
         for key in ("rooms_note", "beds_offer", "min_rooms", "rooms_most", "rooms_plain"):
             for text in table.get(key, {}).values():
                 assert "extra" not in text.lower() and "2 + 1" not in text and "₹" not in text, (key, text)
-    assert "up to 3 per room" in t("rooms_note", "en", persons=3, rooms=2, fewer=1)
-    assert t("beds_offer", "en", persons=5, rooms=2).startswith("5 persons fit in 2 rooms (up to 3 per room).")
+    cap = av.largest_room_cap(world.repo.list_room_types(world.p1.id))  # the owner's saved maximum, never a fixed 3
+    assert cap == 4  # the test world saves the Family Suite at 4 adults
+    assert f"up to {cap} per room" in t("rooms_note", "en", persons=3, rooms=2, fewer=1, base=2, per_room=cap)
+    assert t("beds_offer", "en", persons=5, rooms=2, per_room=cap).startswith(f"5 persons fit in 2 rooms (up to {cap} per room).")
 
 
 # --------------------------------------------------------------------------- the old bot
@@ -362,11 +373,11 @@ def test_old_bot_3_adults_1_room_no_means_no_charge(world):
     assert booking.total == 8000 and "Extra beds" not in booking.notes
 
 
-def test_old_bot_4_adults_1_room_is_not_allowed(world):
+def test_old_bot_4_adults_1_room_is_one_family_suite_because_the_owner_saved_4_adults_for_it(world):
     w = world
     res = old_check(w, 4, rooms=1)
-    assert "Max 3 persons per room, so 4 persons need at least 2 rooms." in w.wa.texts()
-    assert res["options"][0]["quoted_for_rooms"] == 2 and QUESTION not in w.wa.texts()
+    assert res["options"][0]["room_type"] == "Family Suite" and res["options"][0]["quoted_for_rooms"] == 1
+    assert not any("Max 3 persons" in text for text in w.wa.texts())  # no fixed maximum of 3
 
 
 def test_old_bot_5_adults_2_rooms_asks_the_question_once(world):
@@ -387,7 +398,7 @@ def test_old_bot_a_bed_the_guest_asks_for_is_charged(world):
 
 def test_old_bot_the_form_asks_for_adults_and_a_reply_to_it_is_read(world):
     w = world
-    assert w.bot._missing_form("en", {"check_in": True}) == (
+    assert w.bot._missing_form({"bk": {"property_id": w.p1.id}}, "en", {"check_in": True}) == (
         "Please share these details:\n\nCheck out :\nNumber of adults (above 6 years) :\nNumber of rooms:")
     today = date(2026, 11, 2)
     got = parse_stay("Check in : 10 Nov\nCheck out : 12 Nov\nNumber of adults (above 6 years) : 3\nNumber of rooms: 2", today)
@@ -410,6 +421,6 @@ def test_old_bot_system_prompt_has_the_new_rule(world):
     w = world
     say(w, "do you allow pets?", GUEST, reply("Sorry, I am not sure about pets."))
     system = w.llm.calls[0].system
-    assert "ADULTS above 6 years only" in system and "'Do you need an extra bed?' once" in system
+    assert "ADULTS above the age limit in the facts only" in system and "'Do you need an extra bed?' once" in system
     assert "NEVER added by itself" in system and "2 + 1" not in system and "the 3rd on an extra bed" not in system
-    assert "Number of adults above 6 years" in system
+    assert "Number of adults above the age limit" in system

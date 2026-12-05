@@ -33,7 +33,7 @@ CHATS = {
     "Anjali Krishnan": [
         ("in", "Hi"), ("out", "Hi, How may I assist you?"), ("in", "Need a room for this weekend"),
         ("out", "Sure, Kindly confirm the Location 📍\nAlleppey or Kanthalloor ?"), ("in", "Alleppey"),
-        ("out", "Please share these details:\n\nCheck in :\nCheck out :\nNumber of adults (above 6 years) :"),
+        ("out", "Please share these details:\n\nCheck in :\nCheck out :\nNumber of adults (above the age limit) :"),
         ("in", "22 nov to 24 nov, 2 people"), ("out", "Yes, rooms are available for your dates."),
         ("out", "Please share your name and mobile number to proceed."), ("in", "Anjali 9633660078"),
         ("out", "Please pay the advance using this link:\nhttps://rzp.io/demo"),
@@ -53,7 +53,7 @@ CHATS = {
         ("out", "Please pay the advance using this link:\nhttps://rzp.io/demo"), ("out", "*Booking Confirmed ✅*"),
     ],
     "Vishnu Prasad": [
-        ("in", "Hello, is a room free on 26 Nov?"), ("out", "Please share these details:\n\nCheck out :\nNumber of adults (above 6 years) :"),
+        ("in", "Hello, is a room free on 26 Nov?"), ("out", "Please share these details:\n\nCheck out :\nNumber of adults (above the age limit) :"),
         ("in", "1 night, 2 people"), ("out", "Yes, rooms are available for your dates."), ("in", "Vishnu 9605222345"),
         ("out", "Please pay the advance using this link:\nhttps://rzp.io/demo"),
     ],
@@ -73,7 +73,7 @@ def seed_demo(repo: ResortRepo, now: datetime) -> dict[str, int]:
         rooms = min(rooms, rt.units)
         ci = today + timedelta(days=start)
         co = ci + timedelta(days=nights)
-        q = av.quote(prop, rt, repo.list_rate_rules(rt.id), ci, co, rooms)
+        q = av.quote(prop, rt, repo.list_rate_rules(rt.id), ci, co, rooms, adults=rooms)
         created = now - timedelta(days=max(3, 20 - start // 2) if start < 0 else 2 + i % 5, hours=i * 3)
         b = Booking(prop.id, rt.id, phone, ci, co, adults, children, rooms, q.total, q.advance, created,
                     status="hold", guest_name=name, hold_expires_at=now + timedelta(hours=6), notes="Demo booking",

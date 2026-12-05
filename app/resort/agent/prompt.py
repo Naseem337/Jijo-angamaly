@@ -118,7 +118,7 @@ EXAMPLES
 2. alleppey il room undo? → update_enquiry → reply(the form) | dec 20 muthal 22 vare, 2 per → update_enquiry →
    available → reply("Please share your name and mobile number to proceed.")
 3. let me know the price (place known, no dates) → get_price → reply("To check the price, please share these details:
-   \\n\\nCheck in :\\nCheck out :\\nNumber of adults (above 6 years) :\\nNumber of rooms:")
+   the form lines the form_lines tool gives, exactly as given, with the property's age rule already in them")
 4. can you give it cheaper? → reply("It's a beachfront cottage with a sea view.") | any less possible?
    (second ask) → talk_to_owner(other, staff_note="asks a lower price again") → reply("Please contact the team directly: …")
 5. (payment link sent) what sure → reply("Your room is ready. Please pay the advance with the link above to confirm.")"""
