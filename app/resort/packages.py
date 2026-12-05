@@ -521,7 +521,7 @@ _NESTED_KEY = re.compile(r"^([A-Za-z_]+)((?:\[[^\[\]]*\])+)$")
 
 
 def parse_nested(pairs: list[tuple[str, str]]) -> dict[str, Any]:
-    """Turns the editor's field names into a tree: pk[PK-1][days][DY-2][title] -> {"pk": {"PK-1": {"days": {...}}}}.
+    """Turns the editor's field names into a tree: pk[PK-1][itinerary] -> {"pk": {"PK-1": {"itinerary": "..."}}}.
     Names without brackets (csrf, base_version) are not part of the editor and are ignored here."""
     tree: dict[str, Any] = {}
     for key, value in pairs:
@@ -552,6 +552,53 @@ def _rows(tree: Any) -> list[tuple[str, dict[str, Any]]]:
 
 def _is_new(item_id: str) -> bool:
     return item_id.startswith("new-")
+
+
+_DAY_HEADER = re.compile(r"Day \d+")
+
+
+def _kept_id(old_ids: list[str], n: int, prefix: str) -> str:
+    """The saved id at this position (so an unchanged itinerary keeps its ids), or a new one past the saved rows."""
+    return old_ids[n] if n < len(old_ids) else new_id(prefix)
+
+
+def _itinerary_days(text: Any, old_days: list[dict[str, Any]], label: str, errors: list[str]) -> list[dict[str, Any]]:
+    """The package's whole itinerary, read from its one text box, top to bottom (order kept, blank lines ignored):
+    - "Day N" on its own line starts a day; its title is kept exactly as typed.
+    - "time – activity" is an activity. The whole line is kept as the name, so the agent reads the time.
+    - A line with no " – " is an activity with no time.
+    - A line starting with two spaces is the description of the activity above it."""
+    old_day_ids = [d["id"] for d in old_days]
+    old_item_ids = [i["id"] for d in old_days for i in d["items"]]
+    days: list[dict[str, Any]] = []
+    item_no = 0
+    for raw in str(text or "").replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if raw.startswith("  "):
+            if not days or not days[-1]["items"]:
+                errors.append(f"{label}: a description line (two spaces at the start) must come under an activity.")
+                continue
+            item = days[-1]["items"][-1]
+            item["description"] = f"{item['description']} {line}".strip()
+            if len(item["description"]) > 600:
+                errors.append(f"{label}: the description of '{item['name']}' is too long.")
+            continue
+        if _DAY_HEADER.fullmatch(line):
+            if len(line) > 120:
+                errors.append(f"{label}: the day title '{line[:30]}...' is too long.")
+                continue
+            days.append({"id": _kept_id(old_day_ids, len(days), "DY"), "title": line, "items": []})
+            continue
+        if not days:  # activities before any "Day N" line go in a day with no title
+            days.append({"id": _kept_id(old_day_ids, 0, "DY"), "title": "", "items": []})
+        if len(line) > 120:
+            errors.append(f"{label}: the activity '{line[:30]}...' is too long.")
+            continue
+        days[-1]["items"].append({"id": _kept_id(old_item_ids, item_no, "IT"), "name": line, "description": ""})
+        item_no += 1
+    return days
 
 
 def _check(errors: list[str], label: str, fn: Any) -> Any:
@@ -695,32 +742,7 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
             rate = _check(errors, f"{label}: rate for stay type", lambda: _opt({"v": value}, "v", 0, 10_000_000))
             if rate:
                 rates[stay_id] = rate
-        itinerary: list[dict[str, Any]] = []
-        old_days = {d["id"]: d for d in pkg.get("itinerary", [])}
-        for dkey, drow in _rows(row.get("days")):
-            if _is_new(dkey):
-                day = {"id": ids[dkey] if dkey in ids else new_id("DY"), "title": "", "items": []}
-                ids[dkey] = day["id"]
-            elif dkey in old_days:
-                day = {"id": dkey, "title": "", "items": []}
-                old_items = {i["id"]: i for i in old_days[dkey]["items"]}
-            else:
-                errors.append(f"{label}: a day no longer exists. Reload the page and try again.")
-                continue
-            day["title"] = _text(drow, "title", 120) or f"Day {len(itinerary) + 1}"
-            for ikey, irow in _rows(drow.get("items")):
-                if _is_new(ikey):
-                    item_id = ids[ikey] = new_id("IT")
-                elif not (dkey in old_days and ikey in old_items):
-                    errors.append(f"{label}: an activity no longer exists. Reload the page and try again.")
-                    continue
-                else:
-                    item_id = ikey
-                item_name = _text(irow, "name", 120)
-                if not item_name:
-                    errors.append(f"{label}: an activity needs a name.")
-                day["items"].append({"id": item_id, "name": item_name, "description": _text(irow, "description", 600)})
-            itinerary.append(day)
+        itinerary = _itinerary_days(row.get("itinerary"), pkg.get("itinerary", []), label, errors)
         pkg.update(name=name, rates=rates, itinerary=itinerary,
                    nights=_check(errors, f"{label}: nights", lambda: _required(row, "nights", 1, MAX_NIGHTS)),
                    advance_pct=_check(errors, f"{label}: advance", lambda: _opt(row, "advance_pct", 1, 100)),
