@@ -146,3 +146,13 @@ html body a,html body a:hover,html body a:focus{text-decoration:none}
 .check.toggle .off{color:#64748b;font-weight:600}
 .check.toggle input:checked ~ .on{display:inline}
 .check.toggle input:checked ~ .off{display:none}
+/* Day controls (packages): title + Save on the left, small round icon buttons on the right */
+.day-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.day-head>form.inline{flex:1 1 220px;min-width:0}
+.day-tools{display:flex;align-items:center;gap:6px}
+.day-tools form{margin:0}
+.icon-btn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border-radius:999px;border:1px solid #d9dde3;background:#fff;color:inherit;cursor:pointer}
+.icon-btn:hover{background:#f3f5f8}
+.icon-btn .ic{width:16px;height:16px}
+.icon-btn.danger{color:#c0392b;border-color:#f0c8c3}
+.icon-btn.danger:hover{background:#fdecea}
