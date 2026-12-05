@@ -1,7 +1,10 @@
 {% extends "base.html" %}
-{% from "macros.html" import csrf_field %}
+{% from "macros.html" import csrf_field, icon %}
 {% macro act(label, action, extra={}, cls="btn") -%}
 <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="{{ action }}">{% for k, v in extra.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button class="{{ cls }}" type="submit">{{ label }}</button></form>
+{%- endmacro %}
+{% macro icon_act(name, label, action, extra={}, cls="") -%}
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="{{ action }}">{% for k, v in extra.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button class="icon-btn {{ cls }}" type="submit" title="{{ label }}" aria-label="{{ label }}">{{ icon(name) }}</button></form>
 {%- endmacro %}
 {% macro photos_of(item, target) -%}
 <div class="photos">{% for ph in item.photos %}
@@ -60,8 +63,10 @@
   <h4>Itinerary</h4>
   {% for day in pkg.itinerary %}
   <div class="card">
+    <div class="day-head">
     <form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="day_save"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="title" value="{{ day.title }}" required><button class="btn" type="submit">Save day</button></form>
-    {{ act("Up", "day_move", {"pkg": pkg.id, "day": day.id, "step": -1}) }}{{ act("Down", "day_move", {"pkg": pkg.id, "day": day.id, "step": 1}) }}{{ act("Delete day", "day_delete", {"pkg": pkg.id, "day": day.id}, "btn danger") }}
+      <div class="day-tools">{{ icon_act("up", "Move day up", "day_move", {"pkg": pkg.id, "day": day.id, "step": -1}) }}{{ icon_act("down", "Move day down", "day_move", {"pkg": pkg.id, "day": day.id, "step": 1}) }}{{ icon_act("trash", "Delete day", "day_delete", {"pkg": pkg.id, "day": day.id}, "danger") }}</div>
+    </div>
     <ul>{% for item in day['items'] %}
       <li><form method="post" action="{{ BASE }}/properties/{{ p.id }}/packages/action" class="inline">{{ csrf_field(csrf) }}<input type="hidden" name="base_version" value="{{ p.packages_version }}"><input type="hidden" name="action" value="item_save"><input type="hidden" name="pkg" value="{{ pkg.id }}"><input type="hidden" name="day" value="{{ day.id }}"><input type="hidden" name="item" value="{{ item.id }}"><input type="hidden" name="anchor" value="{{ pkg.id }}"><input name="name" value="{{ item.name }}" required><input name="description" value="{{ item.description }}" placeholder="Description"><button class="btn" type="submit">Save</button></form>
         {{ act("Up", "item_move", {"pkg": pkg.id, "day": day.id, "item": item.id, "step": -1}) }}{{ act("Down", "item_move", {"pkg": pkg.id, "day": day.id, "item": item.id, "step": 1}) }}{{ act("Remove", "item_delete", {"pkg": pkg.id, "day": day.id, "item": item.id}, "btn danger") }}</li>
