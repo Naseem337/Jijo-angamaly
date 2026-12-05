@@ -554,6 +554,18 @@ def _is_new(item_id: str) -> bool:
     return item_id.startswith("new-")
 
 
+def _itinerary_lines(text: Any) -> list[tuple[str, str]]:
+    """The owner's day text box: one activity per non-blank line, "time – activity" or "time – activity | description".
+    The order is kept. The time stays inside the activity name (the agent reads the name), so a line without " – " is
+    an activity with no time."""
+    out: list[tuple[str, str]] = []
+    for line in str(text or "").replace("\r\n", "\n").split("\n"):
+        if line.strip():
+            name, _, description = line.partition(" | ")
+            out.append((name.strip(), description.strip()))
+    return out
+
+
 def _check(errors: list[str], label: str, fn: Any) -> Any:
     try:
         return fn()
@@ -708,6 +720,19 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
                 errors.append(f"{label}: a day no longer exists. Reload the page and try again.")
                 continue
             day["title"] = _text(drow, "title", 120) or f"Day {len(itinerary) + 1}"
+            if "lines" in drow:  # the day text box: one activity per line; the items keep their ids in order
+                kept = [i["id"] for i in old_days.get(dkey, {}).get("items", [])]
+                for n, (item_name, description) in enumerate(_itinerary_lines(drow.get("lines"))):
+                    if not item_name:
+                        errors.append(f"{label}: line {n + 1} of {day['title']} needs an activity before the ' | '.")
+                        continue
+                    if len(item_name) > 120 or len(description) > 600:
+                        errors.append(f"{label}: line {n + 1} of {day['title']} is too long.")
+                        continue
+                    item_id = kept[n] if n < len(kept) else new_id("IT")
+                    day["items"].append({"id": item_id, "name": item_name, "description": description})
+                itinerary.append(day)
+                continue
             for ikey, irow in _rows(drow.get("items")):
                 if _is_new(ikey):
                     item_id = ids[ikey] = new_id("IT")

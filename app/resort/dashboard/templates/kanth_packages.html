@@ -112,19 +112,13 @@
 
   <label class="check"><input type="checkbox" data-field name="pk[{{ pkg.id }}][enabled]" value="on" {{ 'checked' if pkg.enabled }}> Switched on for guests</label>
   <h4>Itinerary</h4>
+  <p><small>One activity per line, written <b>time – activity</b>. Optional description after <b>|</b> on the same line: <b>3:30 PM – Trekking | Mild, about 2 hours</b>. Lines stay in the order typed; blank lines are ignored.</small></p>
   <div class="days">{% for day in pkg.itinerary %}
     <div class="card day" data-day="{{ day.id }}">
       <input type="hidden" class="pos" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][pos]" value="{{ loop.index0 }}">
-      <div class="day-head"><input class="day-title" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][title]" value="{{ day.title }}" aria-label="Day title">{{ row_tools() }}</div>
-      <div class="items">{% for item in day['items'] %}
-        <div class="item" data-item="{{ item.id }}">
-          <input type="hidden" class="pos" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][items][{{ item.id }}][pos]" value="{{ loop.index0 }}">
-          <div class="item-body">
-            <input data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][items][{{ item.id }}][name]" value="{{ item.name }}" placeholder="Time and activity, e.g. 3:30 PM – Trekking" aria-label="Activity">
-            <input data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][items][{{ item.id }}][description]" value="{{ item.description }}" placeholder="Description (optional)" aria-label="Description">
-          </div>{{ row_tools() }}
-        </div>{% endfor %}</div>
-      <button type="button" class="btn small" data-act="add-item">+ Add activity</button>
+      <div class="day-head"><input class="day-title" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][title]" value="{{ day.title }}" aria-label="Day title"><button type="button" class="btn small danger" data-act="remove">Remove day</button></div>
+      <textarea class="day-lines" rows="8" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][lines]" aria-label="Activities for this day">{% for item in day['items'] %}{{ item.name }}{% if item.description %} | {{ item.description }}{% endif %}{% if not loop.last %}{{ '
+' }}{% endif %}{% endfor %}</textarea>
     </div>{% else %}<p><small>No days yet.</small></p>{% endfor %}</div>
   <button type="button" class="btn small" data-act="add-day">+ Add day</button>
   <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button>{{ row_tools() }}</div>
@@ -209,16 +203,8 @@
 <template id="tpl-rate"><label data-rate-for="__ST__">Per person with <span class="stname"></span> (₹, all in) <input type="number" min="1" data-field name="pk[__PK__][rate][__ST__]" value=""></label></template>
 <template id="tpl-day"><div class="card day" data-day="__DY__">
   <input type="hidden" class="pos" data-field name="pk[__PK__][days][__DY__][pos]" value="0">
-  <div class="day-head"><input class="day-title" data-field name="pk[__PK__][days][__DY__][title]" value="" placeholder="Day title, e.g. Day 1" aria-label="Day title">{{ row_tools() }}</div>
-  <div class="items"></div>
-  <button type="button" class="btn small" data-act="add-item">+ Add activity</button>
-</div></template>
-<template id="tpl-item"><div class="item" data-item="__IT__">
-  <input type="hidden" class="pos" data-field name="pk[__PK__][days][__DY__][items][__IT__][pos]" value="0">
-  <div class="item-body">
-    <input data-field name="pk[__PK__][days][__DY__][items][__IT__][name]" value="" placeholder="Time and activity, e.g. 3:30 PM – Trekking" aria-label="Activity">
-    <input data-field name="pk[__PK__][days][__DY__][items][__IT__][description]" value="" placeholder="Description (optional)" aria-label="Description">
-  </div>{{ row_tools() }}
+  <div class="day-head"><input class="day-title" data-field name="pk[__PK__][days][__DY__][title]" value="" placeholder="Day title, e.g. Day 1" aria-label="Day title"><button type="button" class="btn small danger" data-act="remove">Remove day</button></div>
+  <textarea class="day-lines" rows="8" data-field name="pk[__PK__][days][__DY__][lines]" aria-label="Activities for this day" placeholder="6:30 AM – Wake up | Tea and a short walk"></textarea>
 </div></template>
 <template id="tpl-stay"><details class="card row-card st" data-stay="__ST__" open>
   <summary><b>New stay type</b></summary>
@@ -281,7 +267,6 @@
     renum(document.getElementById('st-list'), 'details.st');
     renum(document.getElementById('sec-list'), 'details.sec');
     editor.querySelectorAll('.pk').forEach(function (pk) { renum(pk.querySelector('.days'), '.day'); });
-    editor.querySelectorAll('.day').forEach(function (d) { renum(d.querySelector('.items'), '.item'); });
     editor.querySelectorAll('.fields').forEach(function (f) { renum(f, '.fld'); });
     editor.querySelectorAll('.photo-list').forEach(function (l) { renum(l, '.photo'); });
   }
@@ -420,12 +405,6 @@
       var dy = token('new-');
       var dEl = fromTemplate('tpl-day', { '__PK__': pkEl2.getAttribute('data-pk'), '__DY__': dy });
       pkEl2.querySelector('.days').appendChild(dEl);
-    } else if (act === 'add-item') {
-      var dayEl = row.closest('.day');
-      var dayPk = dayEl.closest('details.pk').getAttribute('data-pk');
-      var it = token('new-');
-      var iEl = fromTemplate('tpl-item', { '__PK__': dayPk, '__DY__': dayEl.getAttribute('data-day'), '__IT__': it });
-      dayEl.querySelector('.items').appendChild(iEl);
     }
     renumberAll(); setDirty(true);
   });
