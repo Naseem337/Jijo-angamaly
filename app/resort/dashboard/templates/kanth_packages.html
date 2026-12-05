@@ -93,29 +93,33 @@
 <p><small>Priced per person. Each package covers the number of nights you set (nights + 1 days).</small></p>
 <div id="pk-list" class="rows">
 {% for pkg in doc.packages %}
-<details class="card row-card pk" data-pk="{{ pkg.id }}" open>
-  <summary><b>{{ pkg.name }}</b> · {{ pkg.nights }} night(s) / {{ pkg.nights + 1 }} days · {{ 'ON' if pkg.enabled else 'off' }}</summary>
+<details class="card row-card pk" data-pk="{{ pkg.id }}">
+  <summary><b>{{ pkg.name }}</b> · {{ pkg.nights }} night(s) / {{ pkg.nights + 1 }} days · {% for st in doc.stays %}{{ st.name }} ₹{{ pkg.rates.get(st.id, 'not set') }}{% if not loop.last %}, {% endif %}{% else %}no stay types{% endfor %} · {{ 'ON' if pkg.enabled else 'off' }} · {{ pkg.photos|length }} photo(s)</summary>
   <input type="hidden" class="pos" data-field name="pk[{{ pkg.id }}][pos]" value="{{ loop.index0 }}">
+  <div hidden>{# kept for the save: not shown in the layout #}
   <div class="cols2">
     <label>Name <input data-field name="pk[{{ pkg.id }}][name]" value="{{ pkg.name }}"></label>
     <label>Nights <input type="number" min="1" max="30" data-field name="pk[{{ pkg.id }}][nights]" value="{{ pkg.nights }}"></label>
-    <label>Advance to pay online (%) <input type="number" min="1" max="100" data-field name="pk[{{ pkg.id }}][advance_pct]" value="{{ pkg.advance_pct if pkg.advance_pct is not none else '' }}" placeholder="1 to 100"></label>
+  </div>
   </div>
   <div class="rates">{% for st in doc.stays %}
     <label data-rate-for="{{ st.id }}">Per person with <span class="stname">{{ st.name }}</span> (₹, all in) <input type="number" min="1" data-field name="pk[{{ pkg.id }}][rate][{{ st.id }}]" value="{{ pkg.rates.get(st.id, '') }}"></label>
   {% else %}<p><small>Add the stay types below first, then set the rate for each.</small></p>{% endfor %}</div>
+  <label>Advance to pay online (%) <input type="number" min="1" max="100" data-field name="pk[{{ pkg.id }}][advance_pct]" value="{{ pkg.advance_pct if pkg.advance_pct is not none else '' }}" placeholder="1 to 100"></label>
+  <div hidden>
   <label>Description <textarea rows="3" data-field name="pk[{{ pkg.id }}][description]">{{ pkg.description }}</textarea></label>
   <label>Food (included) <textarea rows="2" data-field name="pk[{{ pkg.id }}][food]">{{ pkg.food }}</textarea></label>
+  </div>
   <label>Included (one per line) <textarea rows="3" data-field name="pk[{{ pkg.id }}][inclusions]">{{ pkg.inclusions|join('\n') }}</textarea></label>
+  <div hidden>
   <label>Not included (one per line) <textarea rows="2" data-field name="pk[{{ pkg.id }}][exclusions]">{{ pkg.exclusions|join('\n') }}</textarea></label>
   <label>Things to carry / conditions (one per line) <textarea rows="2" data-field name="pk[{{ pkg.id }}][conditions]">{{ pkg.conditions|join('\n') }}</textarea></label>
+  </div>
 
   <label class="check"><input type="checkbox" data-field name="pk[{{ pkg.id }}][enabled]" value="on" {{ 'checked' if pkg.enabled }}> Switched on for guests</label>
   <label>Itinerary <textarea rows="16" data-field name="pk[{{ pkg.id }}][itinerary]" aria-label="Itinerary">{% for day in pkg.itinerary %}{% if not loop.first %}{{ '\n' }}{% endif %}{% if day.title %}{{ day.title }}{{ '\n' }}{% endif %}{% for item in day['items'] %}{{ item.name }}{{ '\n' }}{% if item.description %}  {{ item.description }}{{ '\n' }}{% endif %}{% endfor %}{% endfor %}</textarea></label>
   <p><small>One line per activity: <b>7:30 AM – Wake up</b>. A line <b>Day 1</b>, <b>Day 2</b> on its own starts a day. Optional description on the next line, starting with two spaces. Lines stay in the order typed; blank lines are ignored.</small></p>
-  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button>{{ row_tools() }}</div>
-  <h4>Photos</h4>
-  {{ photo_editor('pk[' ~ pkg.id ~ ']', pkg) }}
+  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button></div>
 </details>
 {% else %}<p><small>No packages yet.</small></p>{% endfor %}
 </div>
@@ -127,9 +131,10 @@
 <p><small>A-Frame or Tent. The price per person is added to the package price.</small></p>
 <div id="st-list" class="rows">
 {% for s in doc.stays %}
-<details class="card row-card st" data-stay="{{ s.id }}" open>
-  <summary><b>{{ s.name }}</b> · {{ s.units if s.units is not none else 'units not set' }} unit(s) · adults {{ s.min_adults if s.min_adults is not none else '?' }} to {{ s.max_adults if s.max_adults is not none else '?' }} per unit · {{ 'ON' if s.enabled else 'off' }}</summary>
+<details class="card row-card st" data-stay="{{ s.id }}">
+  <summary><b>{{ s.name }}</b> · {{ s.units if s.units is not none else 'units not set' }} unit(s) · adults {{ s.min_adults if s.min_adults is not none else '?' }} to {{ s.max_adults if s.max_adults is not none else '?' }} per unit · {{ 'Active' if s.enabled else 'Inactive' }} · {{ s.photos|length }} photo(s)</summary>
   <input type="hidden" class="pos" data-field name="st[{{ s.id }}][pos]" value="{{ loop.index0 }}">
+  <label class="check"><input type="checkbox" data-field name="st[{{ s.id }}][enabled]" value="on" {{ 'checked' if s.enabled }}> Active (shown to guests)</label>
   <div class="cols2">
     <label>Name <input class="stay-name" data-field name="st[{{ s.id }}][name]" value="{{ s.name }}"></label>
     <label>Accommodation type <input list="kind-options" maxlength="40" data-field name="st[{{ s.id }}][kind]" value="{{ s.kind }}" placeholder="e.g. A-Frame, Tent"></label>
@@ -137,15 +142,18 @@
     <label>Minimum adults per unit <input type="number" min="1" data-field name="st[{{ s.id }}][min_adults]" value="{{ s.min_adults if s.min_adults is not none else '' }}"></label>
     <label>Maximum adults per unit <input type="number" min="1" data-field name="st[{{ s.id }}][max_adults]" value="{{ s.max_adults if s.max_adults is not none else '' }}"></label>
   </div>
+  <div hidden>{# kept for the save: not shown in the layout #}
   <label>Description <textarea rows="3" data-field name="st[{{ s.id }}][description]">{{ s.description }}</textarea></label>
   <label>Amenities (one per line) <textarea rows="3" data-field name="st[{{ s.id }}][amenities]">{{ s.amenities|join('\n') }}</textarea></label>
   <label>Included (one per line) <textarea rows="2" data-field name="st[{{ s.id }}][inclusions]">{{ s.inclusions|join('\n') }}</textarea></label>
   <label>Conditions (one per line) <textarea rows="2" data-field name="st[{{ s.id }}][conditions]">{{ s.conditions|join('\n') }}</textarea></label>
+  </div>
 
-  <label class="check"><input type="checkbox" data-field name="st[{{ s.id }}][enabled]" value="on" {{ 'checked' if s.enabled }}> Offered to guests</label>
   <div class="row-actions">{{ row_tools() }}</div>
-  <h4>Photos</h4>
-  {{ photo_editor('st[' ~ s.id ~ ']', s) }}
+  <details class="photos-row">
+    <summary>Photos · {{ s.photos|length }}</summary>
+    {{ photo_editor('st[' ~ s.id ~ ']', s) }}
+  </details>
 </details>
 {% else %}<p><small>No stay types yet.</small></p>{% endfor %}
 </div>
@@ -171,31 +179,36 @@
 </section>
 </div>
 
-<template id="tpl-package"><details class="card row-card pk" data-pk="__PK__" open>
+<template id="tpl-package"><details class="card row-card pk" data-pk="__PK__">
   <summary><b>New package</b></summary>
   <input type="hidden" class="pos" data-field name="pk[__PK__][pos]" value="0">
+  <div hidden>
   <div class="cols2">
     <label>Name <input data-field name="pk[__PK__][name]" value=""></label>
     <label>Nights <input type="number" min="1" max="30" data-field name="pk[__PK__][nights]" value=""></label>
-    <label>Advance to pay online (%) <input type="number" min="1" max="100" data-field name="pk[__PK__][advance_pct]" value="" placeholder="1 to 100"></label>
+  </div>
   </div>
   <div class="rates"></div>
+  <label>Advance to pay online (%) <input type="number" min="1" max="100" data-field name="pk[__PK__][advance_pct]" value="" placeholder="1 to 100"></label>
+  <div hidden>
   <label>Description <textarea rows="3" data-field name="pk[__PK__][description]"></textarea></label>
   <label>Food (included) <textarea rows="2" data-field name="pk[__PK__][food]"></textarea></label>
+  </div>
   <label>Included (one per line) <textarea rows="3" data-field name="pk[__PK__][inclusions]"></textarea></label>
+  <div hidden>
   <label>Not included (one per line) <textarea rows="2" data-field name="pk[__PK__][exclusions]"></textarea></label>
   <label>Things to carry / conditions (one per line) <textarea rows="2" data-field name="pk[__PK__][conditions]"></textarea></label>
+  </div>
   <label class="check"><input type="checkbox" data-field name="pk[__PK__][enabled]" value="on"> Switched on for guests</label>
   <label>Itinerary <textarea rows="16" data-field name="pk[__PK__][itinerary]" aria-label="Itinerary"></textarea></label>
   <p><small>One line per activity: <b>7:30 AM – Wake up</b>. A line <b>Day 1</b>, <b>Day 2</b> on its own starts a day. Optional description on the next line, starting with two spaces.</small></p>
-  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button>{{ row_tools() }}</div>
-  <h4>Photos</h4>
-  {{ photo_editor('pk[__PK__]', {'photos': []}) }}
+  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button></div>
 </details></template>
 <template id="tpl-rate"><label data-rate-for="__ST__">Per person with <span class="stname"></span> (₹, all in) <input type="number" min="1" data-field name="pk[__PK__][rate][__ST__]" value=""></label></template>
-<template id="tpl-stay"><details class="card row-card st" data-stay="__ST__" open>
+<template id="tpl-stay"><details class="card row-card st" data-stay="__ST__">
   <summary><b>New stay type</b></summary>
   <input type="hidden" class="pos" data-field name="st[__ST__][pos]" value="0">
+  <label class="check"><input type="checkbox" data-field name="st[__ST__][enabled]" value="on"> Active (shown to guests)</label>
   <div class="cols2">
     <label>Name <input class="stay-name" data-field name="st[__ST__][name]" value=""></label>
     <label>Accommodation type <input list="kind-options" maxlength="40" data-field name="st[__ST__][kind]" value="" placeholder="e.g. A-Frame, Tent"></label>
@@ -203,14 +216,17 @@
     <label>Minimum adults per unit <input type="number" min="1" data-field name="st[__ST__][min_adults]" value=""></label>
     <label>Maximum adults per unit <input type="number" min="1" data-field name="st[__ST__][max_adults]" value=""></label>
   </div>
+  <div hidden>
   <label>Description <textarea rows="3" data-field name="st[__ST__][description]"></textarea></label>
   <label>Amenities (one per line) <textarea rows="3" data-field name="st[__ST__][amenities]"></textarea></label>
   <label>Included (one per line) <textarea rows="2" data-field name="st[__ST__][inclusions]"></textarea></label>
   <label>Conditions (one per line) <textarea rows="2" data-field name="st[__ST__][conditions]"></textarea></label>
-  <label class="check"><input type="checkbox" data-field name="st[__ST__][enabled]" value="on"> Offered to guests</label>
+  </div>
   <div class="row-actions">{{ row_tools() }}</div>
-  <h4>Photos</h4>
-  {{ photo_editor('st[__ST__]', {'photos': []}) }}
+  <details class="photos-row">
+    <summary>Photos · 0</summary>
+    {{ photo_editor('st[__ST__]', {'photos': []}) }}
+  </details>
 </details></template>
 <template id="tpl-photo">{{ photo_row('__PFX__', '__TK__', {'ref': '', 'caption': ''}) }}</template>
 <template id="tpl-section">{{ section_card({'id': '__SC__', 'title': '', 'enabled': True, 'fields': []}) }}</template>
@@ -389,6 +405,15 @@
     }
     renumberAll(); setDirty(true);
   });
+
+  // Rows in one list (packages, stay types, sections): opening one closes the others. Capture, because toggle does not bubble.
+  editor.addEventListener('toggle', function (e) {
+    var d = e.target;
+    if (!d.open || !d.classList.contains('row-card') || !d.parentElement) return;
+    Array.prototype.forEach.call(d.parentElement.children, function (sib) {
+      if (sib !== d && sib.tagName === 'DETAILS' && sib.classList.contains('row-card')) sib.open = false;
+    });
+  }, true);
 
   function showMessage(kind, lines) {
     msgEl.innerHTML = '';
