@@ -931,7 +931,8 @@ class AgentTools:
                 facts = self._photos(enq, prop, str(wish.get("kind") or "default"), str(wish.get("room_type") or ""), lang)
             reason = str(args.get("reason") or "booking")
             got = {"check_in": bool(ci), "check_out": bool(co), "persons": bool(adults), "rooms": wanted}
-            return done(True, {**facts, "missing": enq.missing, "form_lines": pp.form_lines(got, prop.adult_min_age),
+            return done(True, {**facts, "missing": enq.missing,
+                               "form_lines": pp.form_lines(got, prop.adult_min_age, prop.pricing == PER_PERSON),
                                "form_reason": reason if reason in pp.FORM_REASONS else "booking"}, SENT_NOTE)
 
         # 2a. a per-person resort (Kanthalloor): the package for the nights, then the stay type; no rooms asked or checked
@@ -1257,6 +1258,13 @@ class AgentTools:
         said = str(args.get("stay_type") or "").strip()
         stay = packages.stay_for(doc, said or cur.stay_type or "")
         names = [s["name"] for s in packages.enabled_stays(doc)]
+        if not names:  # no stay type is switched on in the owner's package set: never ask 'Which stay would you like: ?'
+            enq.stay_type, enq.package_confirmed = None, False
+            package_booking.alert(bot, prop, "No stay type is switched on for the packages, so the guest could not be asked "
+                                             "which stay they want. Switch one on (Active) in the package editor.")
+            return done(False, {"per_person": True, "problem": "no stay type is available to choose", "team_alerted": True},
+                        "Tell the guest in one short line, in their language, that the team will confirm the stay with "
+                        "them. Call talk_to_owner. Never name or invent a stay type.")
         if said and stay is None:
             enq.stay_type = None
             return done(False, {"problem": f"'{said}' is not a stay type here", "stay_types": names},
@@ -1536,7 +1544,8 @@ class AgentTools:
                 got = {"check_in": bool(enq.check_in), "check_out": bool(enq.check_out), "persons": bool(enq.adults),
                        "rooms": enq.rooms or 0}
                 enq.save(repo, phone)
-                return self._result(True, {"photos": 0, "dates_missing": True, "form_lines": pp.form_lines(got, prop.adult_min_age),
+                return self._result(True, {"photos": 0, "dates_missing": True,
+                                           "form_lines": pp.form_lines(got, prop.adult_min_age, prop.pricing == PER_PERSON),
                                            "form_reason": "availability"}, start, enq,
                                     "No photos yet: reply with the form (form_reason availability). Send photos only "
                                     "if the guest insists (insist=true).")
