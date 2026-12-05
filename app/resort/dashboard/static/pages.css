@@ -156,3 +156,87 @@ html body a,html body a:hover,html body a:focus{text-decoration:none}
 .icon-btn .ic{width:16px;height:16px}
 .icon-btn.danger{color:#c0392b;border-color:#f0c8c3}
 .icon-btn.danger:hover{background:#fdecea}
+
+/* One Save All editor (packages): rows, actions, save bar, messages */
+.editor .save-bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:0 0 12px;background:#fff;border:1px solid #d9dde3;border-radius:12px}
+.editor #save-state{font-size:14px;color:#5b6472}
+.editor #save-state.dirty{color:#b45309;font-weight:600}
+.editor .callout{padding:10px 12px;border-radius:10px;margin:0 0 12px;font-size:14px}
+.editor .callout.ok{background:#e8f6ee;color:#17603a}
+.editor .callout.error{background:#fdecea;color:#8a1f1f}
+.editor .rows{display:flex;flex-direction:column;gap:12px}
+.editor .row-card>summary{cursor:pointer;padding:4px 0}
+.editor .cols2{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.editor .cols2 label,.editor .row-card label{display:flex;flex-direction:column;gap:4px;font-size:14px}
+.editor .rates label{margin-top:6px;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px}
+.editor .rates label input{flex:1 1 140px;min-width:0}
+.editor,.editor *{max-width:100%;box-sizing:border-box}
+.editor .day{padding:10px;margin:8px 0}
+.editor .day-head,.editor .item{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.editor .day-head .day-title{flex:1 1 180px;min-width:0}
+.editor .item .item-body{flex:1 1 260px;display:grid;grid-template-columns:1fr;gap:6px;min-width:0}
+.editor .item{padding:6px 0;border-bottom:1px solid #eef0f3}
+.editor .item input,.editor .day input{min-width:0;width:100%}
+.editor .row-tools{display:flex;gap:6px;flex:0 0 auto}
+.editor .row-actions{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
+.editor .btn.small{padding:4px 10px;font-size:13px}
+@media (max-width:640px){.editor .save-bar{position:sticky;flex-wrap:wrap}.editor .save-bar #save-all{flex:1 1 100%}}
+
+/* Photos, custom sections and fields inside the same Save All editor (Phase 2, 2026-12-05) */
+.editor .file-btn{cursor:pointer}
+.editor .file-btn input[type=file]{display:none}
+.editor .photo-list,.editor .fields{display:flex;flex-direction:column;gap:10px;margin:8px 0}
+.editor .photo{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px;align-items:start;padding:8px;border:1px solid #eef0f3;border-radius:12px}
+.editor .photo-img,.editor .field-thumb{object-fit:cover;border-radius:8px;background:#f3f4f6}
+.editor .photo-img{width:96px;height:72px}
+.editor .field-thumb{width:64px;height:48px}
+.editor .photo-body{display:flex;flex-direction:column;gap:6px;min-width:0}
+.editor .photo-caption{width:100%;min-width:0}
+.editor .photo-tools,.editor .fld-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+.editor .fld-foot .check{flex-direction:row;align-items:center}
+.editor .none{margin:4px 0}
+@media (max-width:480px){.editor .photo{grid-template-columns:1fr}.editor .photo-img{width:100%;height:160px}}
+
+/* Phase 1 shared shell (2026-12-05): one top bar, one search field, one Back button. Loaded last, so these rules
+   win over the older sheets (app.css, frappe.css, premium.css). The Back button stays (owner request 2026-11-27). */
+html body .topbar{height:60px;padding:0 20px;gap:12px;align-items:center;min-width:0}
+html body .back-btn{height:36px;padding:0 12px;border-radius:10px;flex:0 0 auto}
+html body .collapse-btn{width:36px;height:36px;flex:0 0 auto}
+html body .search{flex:1 1 auto;min-width:0;max-width:420px;height:38px;border-radius:12px}
+html body .search input{min-width:0;width:100%}
+html body .user-menu{flex:0 0 auto}
+@media (max-width:860px){
+  html body .topbar{padding:0 12px;gap:8px}
+  html body .collapse-btn{display:none}
+  html body .search{max-width:none}
+}
+@media (max-width:560px){
+  html body .topbar{padding:0 10px;gap:6px}
+  html body .back-btn{width:36px;padding:0;justify-content:center}
+  html body .back-btn span{display:none}
+}
+
+/* Property and booking tables become stacked cards on a phone (Phase 2, 2026-12-05). Desktop keeps the table.
+   Each cell carries data-label, shown above its value; the name cell (card-main) spans the card; the "•••" link
+   (card-act) sits on the last line as a larger touch target. Nothing scrolls sideways. */
+@media (max-width:700px){
+  .card-cards{background:transparent;border:0;border-radius:0;overflow:visible}
+  .card-cards table,.card-cards tbody{display:block;width:100%}
+  .card-cards thead{display:none}
+  .card-cards tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 14px;align-items:start;
+    background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+  .card-cards tr.click:hover td{background:transparent}
+  .card-cards td{display:block;min-width:0;padding:0;border:0;text-align:left !important;font-size:14px;overflow-wrap:anywhere}
+  .card-cards td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+  .card-cards td.card-main,.card-cards td.card-empty{grid-column:1/-1}
+  .card-cards td.card-main{padding-bottom:10px;border-bottom:1px solid var(--line)}
+  .card-cards td.card-act{grid-column:1/-1;display:flex;justify-content:flex-end;padding-top:2px}
+  .card-cards td.card-act .mg-dots{display:inline-flex;align-items:center;justify-content:center;min-width:48px;height:40px;padding:0 14px;
+    border:1px solid var(--line);border-radius:999px}
+  .card-cards small.block{display:block}
+  .card-cards .pp-chip{margin:2px 4px 2px 0}
+  .mg-foot{flex-wrap:wrap;gap:6px}
+}
+@media (max-width:420px){
+  .card-cards tr{grid-template-columns:minmax(0,1fr)}
+}

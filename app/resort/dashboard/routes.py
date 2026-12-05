@@ -1371,6 +1371,54 @@ async def package_booking_cancel(property_id: str, booking_id: str, request: Req
     raise redirect(toast_url(f"{BASE}/properties/{p.id}/package-bookings/{booking_id}", result.capitalize()))
 
 
+@router.post("/properties/{property_id}/packages/upload")
+async def packages_upload(property_id: str, request: Request, auth: Auth = Depends(require_user)):
+    """Stores one photo for the package editor and returns its reference. The photo is attached to a package, stay type
+    or custom field only when Save All Changes is pressed (a photo that is never saved is left unused)."""
+    from app.resort import photos as ph
+    form = await _photo_form(request, auth)  # CSRF checked
+    _prop(get_repo(), auth, property_id)
+    upload = form.get("file")
+    if not getattr(upload, "filename", ""):
+        return JSONResponse({"ok": False, "errors": ["Choose a photo to upload."]}, status_code=422)
+    try:
+        ref = ph.save_photo(await upload.read())
+    except ph.PhotoError as exc:
+        return JSONResponse({"ok": False, "errors": [str(exc)]}, status_code=422)
+    return JSONResponse({"ok": True, "ref": ref})
+
+
+@router.post("/properties/{property_id}/packages/save-all")
+async def packages_save_all(property_id: str, request: Request, auth: Auth = Depends(require_user)):
+    """One Save All for the package editor: the whole packages, stay types and BBQ state in one request. Everything is
+    validated before anything is written; one error saves nothing. Rows missing from the request are removed."""
+    from app.resort import photos as ph
+    from app.resort.db import PackagesConflict
+    form = await _photo_form(request, auth)  # CSRF checked
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    loaded = str(form.get("base_version", "")).strip()
+    conflict = JSONResponse({"ok": False, "conflict": True, "errors": [
+        "Someone saved the packages after you opened this page, so nothing was changed. Reload the page to see the latest saved data."]},
+        status_code=409)
+    if loaded != str(p.packages_version):
+        return conflict
+    doc = packages.doc_of(p)
+    pairs = [(k, v) for k, v in form.multi_items() if isinstance(v, str)]
+    new_doc, ids, errors = packages.apply_all(doc, packages.parse_nested(pairs),
+                                              lambda ref: ph.local_path(ref) is not None)  # photos uploaded in this editor
+    if errors:
+        return JSONResponse({"ok": False, "errors": errors}, status_code=422)
+    before = packages.all_refs(doc)
+    try:
+        version = repo.save_package_doc(p.id, new_doc, int(loaded))  # one transaction, compare-and-swap on the version
+    except PackagesConflict:
+        return conflict
+    for gone in before - packages.all_refs(new_doc):  # a removed photo's file goes too
+        ph.delete_photo(gone)
+    return JSONResponse({"ok": True, "version": version, "ids": ids, "message": "All changes saved."})
+
+
 @router.post("/properties/{property_id}/packages/action")
 async def packages_action(property_id: str, request: Request, auth: Auth = Depends(require_user)):
     from app.resort import photos as ph
@@ -1426,41 +1474,6 @@ async def property_delete(property_id: str, request: Request, auth: Auth = Depen
         raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!It has bookings; mark it inactive instead"))
     repo.delete_property(property_id)
     raise redirect(toast_url(f"{BASE}/properties", "Property deleted"))
-
-
-@router.post("/properties/{property_id}/answers")
-async def owner_answer_save(property_id: str, request: Request, auth: Auth = Depends(require_user)):
-    """Owner answers (FAQ, 2026-11-27): add or edit one topic. The bot uses it from the next message on."""
-    from app.resort.models import new_id
-
-    f = await form_of(request, auth)
-    repo = get_repo()
-    p = _prop(repo, auth, property_id)
-    topic, text = f.get("topic", "").strip()[:60], f.get("text", "").replace("\r\n", "\n").strip()[:3000]
-    examples = f.get("examples", "").strip()[:300]
-    back = f"{BASE}/properties/{p.id}#answers"
-    if not topic or not text:
-        raise redirect(toast_url(back, "!Topic and answer text are required"))
-    answers = list(p.owner_answers or [])
-    aid = f.get("aid", "").strip()
-    row = next((a for a in answers if a.get("id") == aid), None) if aid else None
-    if row is None:
-        answers.append({"id": new_id("A"), "topic": topic, "examples": examples, "text": text})
-    else:
-        row.update(topic=topic, examples=examples, text=text)
-    p.owner_answers = answers
-    repo.save_property(p)
-    raise redirect(toast_url(back, "Owner answer saved"))
-
-
-@router.post("/properties/{property_id}/answers/{answer_id}/delete")
-async def owner_answer_delete(property_id: str, answer_id: str, request: Request, auth: Auth = Depends(require_user)):
-    await form_of(request, auth)
-    repo = get_repo()
-    p = _prop(repo, auth, property_id)
-    p.owner_answers = [a for a in (p.owner_answers or []) if a.get("id") != answer_id]
-    repo.save_property(p)
-    raise redirect(toast_url(f"{BASE}/properties/{p.id}#answers", "Owner answer deleted"))
 
 
 def _room(repo, auth: Auth, property_id: str, room_id: str) -> tuple[Property, RoomType | None]:

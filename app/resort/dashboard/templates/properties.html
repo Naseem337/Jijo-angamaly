@@ -12,17 +12,17 @@
   <div class="mg-stat"><small>Rooms</small><b>{{ rows|map(attribute='1')|map('sum', attribute='units')|sum }}</b><span>To sell</span></div>
 </div>
 
-<div class="mg-table pp-table"><table><thead><tr><th>Property</th><th>Town</th><th>Room types</th><th class="r">From</th><th>Status</th><th></th></tr></thead><tbody>
+<div class="mg-table pp-table card-cards"><table><thead><tr><th>Property</th><th>Town</th><th>Room types</th><th class="r">From</th><th>Status</th><th></th></tr></thead><tbody>
 {% for p, types, cover in rows %}
 {% set rates = types|selectattr('active')|map(attribute='base_rate')|select|list %}
 <tr class="click" data-href="{{ BASE }}/properties/{{ p.id }}">
-  <td><div class="mg-who"><span class="pp-thumb">{% if cover %}<img src="{{ cover }}" alt="" loading="lazy">{% else %}{{ icon('image') }}{% endif %}</span>
+  <td class="card-main"><div class="mg-who"><span class="pp-thumb">{% if cover %}<img src="{{ cover }}" alt="" loading="lazy">{% else %}{{ icon('image') }}{% endif %}</span>
     <div><b>{{ p.name }}</b><small>{{ p.place or p.address or '' }}</small></div></div></td>
-  <td>{{ (p.city or '—').split(',')[0] }}</td>
-  <td>{% for t in types if t.active %}<span class="pp-chip">{{ t.name }}</span>{% else %}<span class="muted">None yet</span>{% endfor %}</td>
-  <td class="r">{% if rates %}<b>{{ rates|min|rupees }}</b><small class="block">per night</small>{% else %}—{% endif %}</td>
-  <td><span class="pill {{ 'paid' if p.active else 'cancelled' }}">{{ 'Active' if p.active else 'Inactive' }}</span></td>
-  <td class="r"><a class="mg-dots" href="{{ BASE }}/properties/{{ p.id }}" aria-label="Open">•••</a></td></tr>
-{% else %}<tr><td colspan="6">{{ empty("No properties yet") }}</td></tr>{% endfor %}
+  <td data-label="Town">{{ (p.city or '—').split(',')[0] }}</td>
+  <td data-label="Room types">{% for t in types if t.active %}<span class="pp-chip">{{ t.name }}</span>{% else %}<span class="muted">None yet</span>{% endfor %}</td>
+  <td class="r" data-label="From">{% if rates %}<b>{{ rates|min|rupees }}</b><small class="block">per night</small>{% else %}—{% endif %}</td>
+  <td data-label="Status"><span class="pill {{ 'paid' if p.active else 'cancelled' }}">{{ 'Active' if p.active else 'Inactive' }}</span></td>
+  <td class="r card-act"><a class="mg-dots" href="{{ BASE }}/properties/{{ p.id }}" aria-label="Open {{ p.name }}">•••</a></td></tr>
+{% else %}<tr><td colspan="6" class="card-empty">{{ empty("No properties yet") }}</td></tr>{% endfor %}
 </tbody></table></div>
 {% endblock %}
