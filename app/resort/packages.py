@@ -33,7 +33,7 @@ def new_id(prefix: str) -> str:
 
 
 def empty_doc() -> dict[str, Any]:
-    return {"packages": [], "stays": [], "sections": [], "bbq": {}}
+    return {"packages": [], "stays": [], "sections": [], "bbq": {}, "common_text": "", "common_photos": [], "jeep": {}}
 
 
 def doc_of(prop: Any) -> dict[str, Any]:
@@ -43,6 +43,9 @@ def doc_of(prop: Any) -> dict[str, Any]:
     for key in ("packages", "stays", "sections"):
         doc[key] = [dict(x) for x in (raw.get(key) or []) if isinstance(x, dict)]
     doc["bbq"] = dict(raw.get("bbq") or {})
+    doc["common_text"] = str(raw.get("common_text") or "")  # the food menu and BBQ block, the owner's own words
+    doc["common_photos"] = [dict(p) for p in (raw.get("common_photos") or []) if isinstance(p, dict)]
+    doc["jeep"] = dict(raw.get("jeep") or {})
     return doc
 
 
@@ -488,6 +491,29 @@ def package_text(pkg: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def header_text(pkg: dict[str, Any]) -> str:
+    """Package header and inclusions block (flow step 6a): the owner's words as stored, no itinerary and no food."""
+    lines = [f"*{pkg['name']}* ({_days(pkg['nights'])})", "", pkg["description"]]
+    _block(lines, "Included", pkg["inclusions"])
+    _block(lines, "Not included", pkg["exclusions"])
+    _block(lines, "Conditions", pkg["conditions"])
+    return "\n".join(lines)
+
+
+def itinerary_text(pkg: dict[str, Any]) -> str:
+    """Itinerary block (flow step 6c): day headers exactly as typed ('DAY 1', 'Day - 2'), each activity on its own line,
+    its description on the next line."""
+    lines: list[str] = []
+    for day in pkg["itinerary"]:
+        if day["title"]:
+            lines.append(day["title"])
+        for item in day["items"]:
+            lines.append(item["name"])
+            if item["description"]:
+                lines.append(f"  {item['description']}")
+    return "\n".join(lines)
+
+
 def stay_text(stay: dict[str, Any]) -> str:
     lines = [f"*{stay['name']}*", "", stay["description"]]
     _block(lines, "Amenities", stay.get("amenities") or [])
@@ -554,7 +580,8 @@ def _is_new(item_id: str) -> bool:
     return item_id.startswith("new-")
 
 
-_DAY_HEADER = re.compile(r"Day \d+")
+# The owner writes day headers as "Day 1", "DAY 1", "*Day - 2*": any case, optional asterisks (WhatsApp bold), optional dash.
+_DAY_HEADER = re.compile(r"\*?day\s*-?\s*\d+\*?", re.IGNORECASE)
 
 
 def _kept_id(old_ids: list[str], n: int, prefix: str) -> str:
@@ -757,11 +784,26 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
     limit = _check(errors, "BBQ limit", lambda: _opt(bbq_row, "max_kg", 1, 1000))
     if (rate is None) != (limit is None) and not errors:
         errors.append("BBQ: enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
+    # Jeep Safari add-on: a rate per jeep and the people it holds. Switched on needs both.
+    jeep = dict(doc.get("jeep") or {})
+    jeep_row = tree.get("jeep") if isinstance(tree.get("jeep"), dict) else {}
+    if "rate" in jeep_row or "capacity" in jeep_row:
+        jrate = _check(errors, "Jeep Safari: rate per jeep", lambda: _opt(jeep_row, "rate", 1, 10_000_000))
+        jcap = _check(errors, "Jeep Safari: capacity", lambda: _opt(jeep_row, "capacity", 1, 100))
+        jeep = {"rate": jrate, "capacity": jcap, "enabled": jeep_row.get("enabled") == "on"}
+        if jeep["enabled"] and (jrate is None or jcap is None) and not errors:
+            errors.append("Jeep Safari: enter the rate and the capacity to switch it on.")
+    # Common data (food menu, BBQ line) and common photos: one set for the whole property. The editor always sends them.
+    common_row = tree.get("common") if isinstance(tree.get("common"), dict) else {}
+    common_text = _text(common_row, "text", 4000) if "text" in common_row else doc.get("common_text", "")
+    common_photos = (_photos_of(common_row, "Common photos", usable, errors) if "photos_listed" in common_row
+                     else doc.get("common_photos", []))
     # The editor always sends "sections_listed" with its sections. A request without it keeps the saved sections.
     listed = isinstance(tree.get("sec"), dict) and "_listed" in tree["sec"]
     new_secs = _sections_of(tree, doc["sections"], ids, usable, errors) if listed else copy.deepcopy(doc["sections"])
     new_doc = {"packages": new_pk, "stays": new_stays, "sections": new_secs,
-               "bbq": {"rate_per_kg": rate, "max_kg": limit} if rate and limit else {}}
+               "bbq": {"rate_per_kg": rate, "max_kg": limit} if rate and limit else {},
+               "common_text": common_text, "common_photos": common_photos, "jeep": jeep}
     if not errors:
         errors.extend(msg for _, msg in problems_of(new_doc))  # an enabled item must be complete (same rule as before)
     return new_doc, ids, errors
