@@ -111,16 +111,8 @@
   <label>Things to carry / conditions (one per line) <textarea rows="2" data-field name="pk[{{ pkg.id }}][conditions]">{{ pkg.conditions|join('\n') }}</textarea></label>
 
   <label class="check"><input type="checkbox" data-field name="pk[{{ pkg.id }}][enabled]" value="on" {{ 'checked' if pkg.enabled }}> Switched on for guests</label>
-  <h4>Itinerary</h4>
-  <p><small>One activity per line, written <b>time – activity</b>. Optional description after <b>|</b> on the same line: <b>3:30 PM – Trekking | Mild, about 2 hours</b>. Lines stay in the order typed; blank lines are ignored.</small></p>
-  <div class="days">{% for day in pkg.itinerary %}
-    <div class="card day" data-day="{{ day.id }}">
-      <input type="hidden" class="pos" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][pos]" value="{{ loop.index0 }}">
-      <div class="day-head"><input class="day-title" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][title]" value="{{ day.title }}" aria-label="Day title"><button type="button" class="btn small danger" data-act="remove">Remove day</button></div>
-      <textarea class="day-lines" rows="8" data-field name="pk[{{ pkg.id }}][days][{{ day.id }}][lines]" aria-label="Activities for this day">{% for item in day['items'] %}{{ item.name }}{% if item.description %} | {{ item.description }}{% endif %}{% if not loop.last %}{{ '
-' }}{% endif %}{% endfor %}</textarea>
-    </div>{% else %}<p><small>No days yet.</small></p>{% endfor %}</div>
-  <button type="button" class="btn small" data-act="add-day">+ Add day</button>
+  <label>Itinerary <textarea rows="16" data-field name="pk[{{ pkg.id }}][itinerary]" aria-label="Itinerary">{% for day in pkg.itinerary %}{% if not loop.first %}{{ '\n' }}{% endif %}{% if day.title %}{{ day.title }}{{ '\n' }}{% endif %}{% for item in day['items'] %}{{ item.name }}{{ '\n' }}{% if item.description %}  {{ item.description }}{{ '\n' }}{% endif %}{% endfor %}{% endfor %}</textarea></label>
+  <p><small>One line per activity: <b>7:30 AM – Wake up</b>. A line <b>Day 1</b>, <b>Day 2</b> on its own starts a day. Optional description on the next line, starting with two spaces. Lines stay in the order typed; blank lines are ignored.</small></p>
   <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button>{{ row_tools() }}</div>
   <h4>Photos</h4>
   {{ photo_editor('pk[' ~ pkg.id ~ ']', pkg) }}
@@ -194,18 +186,13 @@
   <label>Not included (one per line) <textarea rows="2" data-field name="pk[__PK__][exclusions]"></textarea></label>
   <label>Things to carry / conditions (one per line) <textarea rows="2" data-field name="pk[__PK__][conditions]"></textarea></label>
   <label class="check"><input type="checkbox" data-field name="pk[__PK__][enabled]" value="on"> Switched on for guests</label>
-  <h4>Itinerary</h4><div class="days"></div>
-  <button type="button" class="btn small" data-act="add-day">+ Add day</button>
+  <label>Itinerary <textarea rows="16" data-field name="pk[__PK__][itinerary]" aria-label="Itinerary"></textarea></label>
+  <p><small>One line per activity: <b>7:30 AM – Wake up</b>. A line <b>Day 1</b>, <b>Day 2</b> on its own starts a day. Optional description on the next line, starting with two spaces.</small></p>
   <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button>{{ row_tools() }}</div>
   <h4>Photos</h4>
   {{ photo_editor('pk[__PK__]', {'photos': []}) }}
 </details></template>
 <template id="tpl-rate"><label data-rate-for="__ST__">Per person with <span class="stname"></span> (₹, all in) <input type="number" min="1" data-field name="pk[__PK__][rate][__ST__]" value=""></label></template>
-<template id="tpl-day"><div class="card day" data-day="__DY__">
-  <input type="hidden" class="pos" data-field name="pk[__PK__][days][__DY__][pos]" value="0">
-  <div class="day-head"><input class="day-title" data-field name="pk[__PK__][days][__DY__][title]" value="" placeholder="Day title, e.g. Day 1" aria-label="Day title"><button type="button" class="btn small danger" data-act="remove">Remove day</button></div>
-  <textarea class="day-lines" rows="8" data-field name="pk[__PK__][days][__DY__][lines]" aria-label="Activities for this day" placeholder="6:30 AM – Wake up | Tea and a short walk"></textarea>
-</div></template>
 <template id="tpl-stay"><details class="card row-card st" data-stay="__ST__" open>
   <summary><b>New stay type</b></summary>
   <input type="hidden" class="pos" data-field name="st[__ST__][pos]" value="0">
@@ -266,7 +253,6 @@
     renum(document.getElementById('pk-list'), 'details.pk');
     renum(document.getElementById('st-list'), 'details.st');
     renum(document.getElementById('sec-list'), 'details.sec');
-    editor.querySelectorAll('.pk').forEach(function (pk) { renum(pk.querySelector('.days'), '.day'); });
     editor.querySelectorAll('.fields').forEach(function (f) { renum(f, '.fld'); });
     editor.querySelectorAll('.photo-list').forEach(function (l) { renum(l, '.photo'); });
   }
@@ -373,7 +359,7 @@
     var btn = e.target.closest('button[data-act]');
     if (!btn || !editor.contains(btn)) return;
     var act = btn.getAttribute('data-act');
-    var row = btn.closest('details.pk, details.st, details.sec, .day, .item, .photo, .fld');
+    var row = btn.closest('details.pk, details.st, details.sec, .photo, .fld');
     e.preventDefault();
     if (act === 'save-pkg') { saveBtn.click(); return; }  // one editor, one save: the package's button saves everything
     if (act === 'up' || act === 'down') { move(row, act === 'up' ? -1 : 1); return; }
@@ -400,11 +386,6 @@
       var fieldsEl = secEl.querySelector('.fields');
       clearNone(fieldsEl);
       fieldsEl.appendChild(fromTemplate('tpl-field', { '__SC__': secEl.getAttribute('data-sec'), '__FD__': token('new-') }));
-    } else if (act === 'add-day') {
-      var pkEl2 = row.closest('details.pk');
-      var dy = token('new-');
-      var dEl = fromTemplate('tpl-day', { '__PK__': pkEl2.getAttribute('data-pk'), '__DY__': dy });
-      pkEl2.querySelector('.days').appendChild(dEl);
     }
     renumberAll(); setDirty(true);
   });
