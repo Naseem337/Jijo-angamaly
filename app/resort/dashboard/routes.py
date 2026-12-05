@@ -1213,6 +1213,20 @@ def _hhmm(value: str) -> bool:
     return len(parts) == 2 and all(x.isdigit() and len(x) == 2 for x in parts) and int(parts[0]) < 24 and int(parts[1]) < 60
 
 
+OPEN_BOOKING_STATUSES = ("hold", "paid", "checked_in")  # room bookings that still hold rooms or money
+OPEN_PACKAGE_STATUSES = ("hold", "paid")  # package bookings that still hold units or money
+
+
+def _open_booking_count(repo, property_id: str) -> int:
+    """Room and package bookings that still matter for this property (their stay has not ended). A mode switch is
+    refused while this is non-zero, so no existing booking, rate or payment is reinterpreted."""
+    today = today_ist()
+    rooms = sum(len(repo.list_bookings(property_id=property_id, status=st, start=today)) for st in OPEN_BOOKING_STATUSES)
+    packages_open = sum(1 for pb in repo.list_package_bookings(property_id)
+                        if pb.get("status") in OPEN_PACKAGE_STATUSES and pb.get("check_out", "") > today.isoformat())
+    return rooms + packages_open
+
+
 @router.post("/properties/{property_id}")
 async def property_save(property_id: str, request: Request, auth: Auth = Depends(require_user)):
     f = await form_of(request, auth)
@@ -1239,12 +1253,20 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
         raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Check-in and check-out times are required (HH:MM)"))
     p.checkin_time, p.checkout_time = checkin_raw, checkout_raw
     # Both numbers are entered explicitly: blank or out of range refuses the whole save (never a silent 0 or old value).
+    # The pricing mode (one selector, 2026-12-05). Switching it is refused while the property has open bookings.
+    mode = PER_PERSON if f.get("pricing") == PER_PERSON else "room"
+    if mode != p.pricing and _open_booking_count(repo, p.id) and property_id != "new":
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Pricing mode cannot change while this property has open bookings or holds. Finish or cancel them first."))
+    p.pricing = mode
+    package_mode = mode == PER_PERSON
     advance_raw, gst_raw = str(f.get("advance_pct", "")).strip(), str(f.get("gst_pct", "")).strip()
-    if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
-        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Advance to pay online must be a whole number from 1 to 100"))
+    # Package advance is needed only in the per-person mode; a room property keeps its saved value (room types have their own).
+    if package_mode or advance_raw:
+        if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
+            raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Advance to pay online must be a whole number from 1 to 100"))
+        p.advance_pct, p.advance_pct_set = int(advance_raw), True  # saved explicitly: packages book only once this is set
     if not (gst_raw.isdigit() and 0 <= int(gst_raw) <= 40):
         raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!GST must be a whole number from 0 to 40"))
-    p.advance_pct, p.advance_pct_set = int(advance_raw), True  # saved explicitly: packages book only once this is set
     p.gst_pct = int(gst_raw)
     link_raw = str(f.get("package_link_minutes", "")).strip()  # package payment link time; empty = refused until set
     if link_raw and not (link_raw.isdigit() and 1 <= int(link_raw) <= 60):
@@ -1264,15 +1286,15 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     p.adult_min_age = _need_int(f, "adult_min_age", 1, 120, "Adults are persons above (years)",
                                 f"{BASE}/properties/{property_id}")
     basis = str(f.get("pricing_basis", "")).strip()  # the owner's charge: per room or per adult (never guessed)
-    if basis not in ("room", "person"):
-        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Choose whether the charge is per room or per adult"))
-    p.pricing_basis = basis
+    if not package_mode:  # rooms: the charge must be chosen. Packages do not use it, so it is kept as saved.
+        if basis not in ("room", "person"):
+            raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Choose whether the charge is per room or per adult"))
+        p.pricing_basis = basis
     rows = [{"days_before": _int(f, f"cp_days_{i}", 0, 0, 365), "retention_pct": _int(f, f"cp_pct_{i}", 0, 0, 100)}
             for i in (1, 2, 3, 4, 5) if f.get(f"cp_days_{i}", "").strip() and f.get(f"cp_pct_{i}", "").strip()]
     if any(k.startswith("cp_days_") for k in f):  # the tier fields were submitted: blank rows clear the tiers
         p.cancel_policy = sorted(rows, key=lambda r: -r["days_before"])
     p.active = f.get("active") == "on"
-    p.pricing = PER_PERSON if f.get("pricing") == PER_PERSON else "room"  # packages (Kanthalloor) or rooms
     repo.save_property(p)
     raise redirect(toast_url(f"{BASE}/properties/{p.id}", "Property saved"))
 

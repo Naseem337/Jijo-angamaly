@@ -6,7 +6,7 @@
 <div class="bd-head">
   <div class="bd-title"><h1>{{ p.name or 'New property' }}</h1>{% if not is_new %}<span class="pill {{ 'paid' if p.active else 'cancelled' }}">{{ 'Active' if p.active else 'Inactive' }}</span>{% endif %}</div>
   {% if not is_new %}<div class="actions"><a class="btn" href="{{ BASE }}/properties">Back</a>
-    <a class="btn primary" href="{{ BASE }}/properties/{{ p.id }}/rooms/new">{{ icon('plus') }} Add room type</a></div>{% endif %}
+    <a class="btn primary" data-pricing-only="room" {% if p.pricing == 'per_person' %}hidden{% endif %} href="{{ BASE }}/properties/{{ p.id }}/rooms/new">{{ icon('plus') }} Add room type</a></div>{% endif %}
 </div>
 {% for g in (gaps or []) %}<div class="callout">{{ g }}</div>{% endfor %}
 {% if not is_new %}
@@ -18,7 +18,7 @@
   <div><small>Advance</small><b>{{ p.advance_pct }}%</b></div>
   <div><small>Photos</small><b>{{ p.photo_urls|length }}</b></div>
 </div></section>
-<section class="card" id="rooms">
+<section class="card" id="rooms" data-pricing-only="room" {% if p.pricing == 'per_person' %}hidden{% endif %}>
   <div class="card-head"><h3>Rooms &amp; rates</h3></div>
   {% if rooms %}<div class="mg-table pp-rooms"><table><thead><tr><th>Room type</th><th>Priority</th><th>Rooms</th><th class="r">Base rate</th><th class="r">Weekend</th><th>Status</th><th></th></tr></thead><tbody>
   {% for t in rooms %}<tr class="click" data-href="{{ BASE }}/properties/{{ p.id }}/rooms/{{ t.id }}">
@@ -57,18 +57,28 @@
   </details>
 </section>
 {% else %}
-<section class="card hint-card" id="rooms"><h3>Rooms &amp; rates</h3><p class="muted">Save the property first. Then you can add room types, rates and seasonal prices here.</p></section>
+<section class="card hint-card" id="rooms" data-pricing-only="room" {% if p.pricing == 'per_person' %}hidden{% endif %}><h3>Rooms &amp; rates</h3><p class="muted">Save the property first. Then you can add room types, rates and seasonal prices here.</p></section>
 {% endif %}
 
 <form method="post" action="{{ BASE }}/properties/{{ 'new' if is_new else p.id }}" class="form">{{ csrf_field(csrf) }}
+{# One pricing mode decides which sections show (2026-12-05). Saved in the database; switching is refused while bookings are open. #}
+<section class="card" id="pricing-mode"><h3>Pricing mode</h3>
+  <fieldset class="mode-choice"><legend class="muted">How does this property charge guests?</legend>
+    <label class="check"><input type="radio" name="pricing" value="room" {{ 'checked' if p.pricing != 'per_person' }}>
+      <span><b>Per room / room category</b><small class="muted"> Rooms with a nightly rate, room count and occupancy. Rates, inventory and advance are set per room type.</small></span></label>
+    <label class="check"><input type="radio" name="pricing" value="per_person" {{ 'checked' if p.pricing == 'per_person' }}>
+      <span><b>Per person / per head</b><small class="muted"> Packages with stays, an adult count and a per-head rate. No room count is asked.</small></span></label>
+  </fieldset>
+  {% if not is_new and p.pricing == 'per_person' %}<p><a class="btn primary" href="{{ BASE }}/properties/{{ p.id }}/packages">Manage packages, rates, stock, BBQ and photos</a> <a class="btn" href="{{ BASE }}/properties/{{ p.id }}/package-bookings">Package bookings and stock</a></p>{% endif %}
+</section>
 <section class="card" id="details"><h3>Basics</h3><div class="cols">
   {{ field("Name", "name", p.name, required=True) }}{{ field("City / area", "city", p.city) }}
   {{ field("Place name guests use", "place", p.place, "text", "e.g. Kanthalloor, Munnar", attrs='maxlength="60"') }}
   {{ field("Address", "address", p.address) }}{{ field("Map link", "map_url", p.map_url, "url") }}
   {{ field("Check-in time", "checkin_time", p.checkin_time, "time") }}{{ field("Check-out time", "checkout_time", p.checkout_time, "time") }}
   {{ field("Adults are persons above (years)", "adult_min_age", p.adult_min_age if p.adult_min_age is not none else '', "number", "The owner's age rule. Children are not asked or counted.", attrs='min="1" max="120" required') }}
-  <label class="field"><span>Charge the room rate</span>
-    <select name="pricing_basis" required>
+  <label class="field" data-pricing-only="room" {% if p.pricing == 'per_person' %}hidden{% endif %}><span>Charge the room rate</span>
+    <select name="pricing_basis" data-required-when="room">
       <option value="" {% if p.pricing_basis not in ('room', 'person') %}selected{% endif %}>Choose one</option>
       <option value="room" {% if p.pricing_basis == 'room' %}selected{% endif %}>Per room per night</option>
       <option value="person" {% if p.pricing_basis == 'person' %}selected{% endif %}>Per adult per night</option>
@@ -94,12 +104,11 @@
   {{ field("Early check-in charge (per room, ₹)", "early_checkin_rate", p.early_checkin_rate, "number", attrs='min="0"') }}
 </div>
 <label class="check toggle"><input type="checkbox" name="active" role="switch" {{ 'checked' if p.active }}><span class="on">Active</span><span class="off">Inactive</span></label>
-<label class="check toggle"><input type="checkbox" name="pricing" value="per_person" role="switch" {{ 'checked' if p.pricing == 'per_person' }}><span class="on">Priced per person (packages, no rooms)</span><span class="off">Priced per room</span></label>
-{% if not is_new and p.pricing == 'per_person' %}<p><a class="btn primary" href="{{ BASE }}/properties/{{ p.id }}/packages">Manage packages, rates, stock, BBQ and photos</a> <a class="btn" href="{{ BASE }}/properties/{{ p.id }}/package-bookings">Package bookings and stock</a></p>{% endif %}</section>
+</section>
 
 <section class="card" id="payment"><h3>Payment and cancellation</h3><div class="cols">
-  {{ field("Package advance to pay online (%)", "advance_pct", p.advance_pct if p.advance_pct is not none else '', "number", "Kanthalloor package bookings only. Room types set their own advance under Rooms and rates.", attrs='min="1" max="100"') }}
-  {{ field("Package payment link time (minutes)", "package_link_minutes", p.package_link_minutes if p.package_link_minutes is not none else '', "number", "Package holds and links end after this many minutes. Empty = package payment links are refused.", attrs='min="1" max="60"') }}
+  <div data-pricing-only="per_person" {% if p.pricing != 'per_person' %}hidden{% endif %}>{{ field("Package advance to pay online (%)", "advance_pct", p.advance_pct if p.advance_pct is not none else '', "number", "Package bookings only. Room types set their own advance under Rooms and rates.", attrs='min="1" max="100"') }}</div>
+  <div data-pricing-only="per_person" {% if p.pricing != 'per_person' %}hidden{% endif %}>{{ field("Package payment link time (minutes)", "package_link_minutes", p.package_link_minutes if p.package_link_minutes is not none else '', "number", "Package holds and links end after this many minutes. Empty = package payment links are refused.", attrs='min="1" max="60"') }}</div>
   {{ field("GST (%)", "gst_pct", p.gst_pct if p.gst_pct is not none else '', "number", "Prices already include it. It is split into CGST and SGST on the invoice.", attrs='min="0" max="40"') }}
   {{ field("GSTIN", "gstin", p.gstin, "text", "Shown on invoices", attrs='maxlength="20"') }}
   {{ field("Extra bed (per bed per night, ₹)", "extra_bed_rate", p.extra_bed_rate, "number", "0 = no extra beds", attrs='min="0"') }}
@@ -134,3 +143,22 @@
   <button class="btn primary">Save</button></div>
 </form>
 {% endblock %}
+{% block scripts %}<script>
+/* Pricing mode (2026-12-05): show the sections of the chosen mode; hide the others. Hidden fields still submit their values. */
+(function () {
+  function applyMode(mode) {
+    document.querySelectorAll('[data-pricing-only]').forEach(function (el) {
+      var show = el.getAttribute('data-pricing-only') === mode;
+      el.hidden = !show;
+      el.querySelectorAll('[data-required-when]').forEach(function (input) {
+        input.required = show && input.getAttribute('data-required-when') === mode;
+      });
+    });
+  }
+  document.querySelectorAll('input[name="pricing"]').forEach(function (radio) {
+    radio.addEventListener('change', function () { if (radio.checked) applyMode(radio.value); });
+  });
+  var checked = document.querySelector('input[name="pricing"]:checked');
+  if (checked) applyMode(checked.value);
+})();
+</script>{% endblock %}
