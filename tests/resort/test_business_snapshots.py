@@ -96,7 +96,8 @@ def test_5_blanking_every_cancellation_row_in_the_property_form_clears_the_saved
     repo.save_property(p1)
     client, token = login(app)
     form = {"csrf": token, "name": p1.name, "advance_pct": "50", "gst_pct": "0", "active": "on",
-            "checkin_time": "14:00", "checkout_time": "11:00", "invoice_prefix": "TST", "adult_min_age": "6"}
+            "checkin_time": "14:00", "checkout_time": "11:00", "invoice_prefix": "TST", "adult_min_age": "6",
+            "pricing_basis": "room"}
     form.update({f"cp_days_{i}": "" for i in range(1, 6)} | {f"cp_pct_{i}": "" for i in range(1, 6)})
     client.post(f"{BASE}/properties/{p1.id}", data=form)
     assert repo.get_property(p1.id).cancel_policy == []

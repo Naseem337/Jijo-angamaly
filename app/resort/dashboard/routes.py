@@ -317,7 +317,7 @@ def api_quote(request: Request, auth: Auth = Depends(require_user)):
     need = av.min_rooms(rt, adults, children)
     rooms = int(q.get("rooms") or (options[0] if options else 1))
     try:
-        quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms)
+        quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms, adults=adults)
     except av.AdvanceNotConfigured as exc:  # a configuration error shown to the owner, never a guessed advance
         return JSONResponse({"ok": False, "error": str(exc)})
     error = ""
@@ -349,7 +349,7 @@ async def booking_create(request: Request, auth: Auth = Depends(require_user)):
     if rooms not in av.room_options(rt, adults, children, rt.units):
         raise redirect(toast_url(back, f"!{rooms} room(s) cannot hold {adults} adults and {children} children"))
     try:
-        quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms)
+        quote = av.quote(prop, rt, repo.list_rate_rules(rt.id), check_in, check_out, rooms, adults=adults)
     except av.AdvanceNotConfigured as exc:
         raise redirect(toast_url(back, f"!{exc}"))
     now = now_utc()
@@ -1053,6 +1053,8 @@ def _settings_gaps(p: Property) -> list[str]:
         out.append("GST (%) is not saved: no price or payment link can be made until it is.")
     if not p.invoice_prefix:
         out.append("The invoice prefix is not saved: invoices cannot be issued until it is.")
+    if p.pricing_basis not in ("room", "person"):
+        out.append("The charge is not saved: choose per room or per adult. Nothing can be priced until it is.")
     if p.advance_pct is None:
         out.append("The property advance % is not saved (room types and packages have their own).")
     if not p.cancel_policy:
@@ -1261,6 +1263,10 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
         raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Invoice prefix is required (letters or digits)"))
     p.adult_min_age = _need_int(f, "adult_min_age", 1, 120, "Adults are persons above (years)",
                                 f"{BASE}/properties/{property_id}")
+    basis = str(f.get("pricing_basis", "")).strip()  # the owner's charge: per room or per adult (never guessed)
+    if basis not in ("room", "person"):
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Choose whether the charge is per room or per adult"))
+    p.pricing_basis = basis
     rows = [{"days_before": _int(f, f"cp_days_{i}", 0, 0, 365), "retention_pct": _int(f, f"cp_pct_{i}", 0, 0, 100)}
             for i in (1, 2, 3, 4, 5) if f.get(f"cp_days_{i}", "").strip() and f.get(f"cp_pct_{i}", "").strip()]
     if any(k.startswith("cp_days_") for k in f):  # the tier fields were submitted: blank rows clear the tiers

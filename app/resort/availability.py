@@ -34,18 +34,16 @@ def _whole(value: object, low: int) -> bool:
 def usable_capacity(rt: RoomType) -> bool:
     """True when the room type's owner capacity is saved: max adults, default adults per room, max guests per room."""
     return (_whole(rt.max_adults, 1) and _whole(rt.adults_per_room_default, 1) and _whole(rt.max_occupancy, 1)
-            and _whole(rt.max_children, 0))
+            and _whole(rt.max_children, 0) and _whole(rt.units, 0) and _whole(rt.base_rate, 1)
+            and _whole(rt.priority, 1))
 
 
 def capacity_gaps(rt: RoomType) -> list[str]:
     """The capacity settings still to be saved for this room type (empty when it is usable)."""
-    names = {"max_adults": "Max adults per room", "adults_per_room_default": "Adults per room (default)",
-             "max_occupancy": "Max guests per room (total)", "max_children": "Max children per room"}
-    return [label for key, label in names.items() if not usable_capacity(rt) and not _field_ok(rt, key)]
-
-
-def _field_ok(rt: RoomType, key: str) -> bool:
-    return _whole(getattr(rt, key), 0 if key == "max_children" else 1)
+    names = {"max_adults": ("Max adults per room", 1), "adults_per_room_default": ("Adults per room (default)", 1),
+             "max_occupancy": ("Max guests per room (total)", 1), "max_children": ("Max children per room", 0),
+             "units": ("Number of rooms", 0), "base_rate": ("Base rate", 1), "priority": ("Priority", 1)}
+    return [label for key, (label, low) in names.items() if not _whole(getattr(rt, key), low)]
 
 
 def min_rooms(rt: RoomType, adults: int, children: int) -> int | None:
@@ -111,6 +109,38 @@ def rooms_above_default(adults: int, rooms: int, default: int) -> int:
         return 0
     low, extra = divmod(adults, rooms)  # `extra` rooms hold low + 1 adults, the others low
     return (extra if low + 1 > default else 0) + ((rooms - extra) if low > default else 0)
+
+
+def split_adults(groups: list[tuple[RoomType, int]], adults: int) -> list[int]:
+    """Adults per room category for a stay. groups = [(room category, rooms of that category)]. Each room takes its OWN
+    saved default first; the rest go above the default into the rooms with room left, up to each category's saved
+    maximum. Never more than the saved capacity: more adults than that raises ValueError. An unsaved category raises
+    SettingNotConfigured (never guessed)."""
+    for rt, _ in groups:
+        if not usable_capacity(rt):
+            raise SettingNotConfigured(f"the capacity of the room type '{rt.name}' is not set in the dashboard")
+    left = adults
+    here_all = []
+    for rt, n in groups:  # first: each room at its own default
+        here = min(left, n * base_per_room(rt))
+        here_all.append(here)
+        left -= here
+    for i, (rt, n) in enumerate(groups):  # then: the rest above the default, up to each category's maximum
+        extra_here = min(left, n * room_cap(rt) - here_all[i])
+        here_all[i] += extra_here
+        left -= extra_here
+    if left:  # more adults than the saved maximum of these rooms: never seated beyond the owner's capacity
+        raise ValueError(f"{left} adult(s) more than the saved capacity of these rooms")
+    return here_all
+
+
+def rooms_needing_extra_bed(groups: list[tuple[RoomType, int]], adults: int) -> int:
+    """How many rooms would hold more adults than their OWN saved default (the extra-bed question), for these rooms."""
+    total = 0
+    for (rt, n), here in zip(groups, split_adults(groups, adults)):
+        low, extra = divmod(here, n) if n else (0, 0)
+        total += (extra if low + 1 > base_per_room(rt) else 0) + ((n - extra) if low > base_per_room(rt) else 0)
+    return total
 
 
 def plan_rooms(rt: RoomType, adults: int, children: int, free: int, wanted: int = 0,
@@ -201,13 +231,26 @@ class Quote:
     advance_pct: int = 0  # the category's percentage used for `advance` (snapshot)
 
 
+PRICING_BASES = ("room", "person")
+
+
 def quote(prop: Property, rt: RoomType, rules: list[RateRule], check_in: date, check_out: date,
-          rooms: int, extra_beds: int = 0) -> Quote:
-    """Room rent for every night plus `extra_beds` at the property's per-bed-per-night rate."""
+          rooms: int, extra_beds: int = 0, adults: int | None = None) -> Quote:
+    """Room rent for every night plus `extra_beds` at the property's per-bed-per-night rate.
+    The owner's pricing basis decides what the nightly rate multiplies: 'room' = per room (rooms), 'person' = per adult
+    (adults; the adults are required). A basis that is not saved raises SettingNotConfigured (never guessed)."""
+    if rt.base_rate is None:  # the owner's base rate is not saved: no price is made (never a guessed 0)
+        raise SettingNotConfigured(f"the base rate for the room type '{rt.name}' is not set in the dashboard")
+    if prop.pricing_basis not in PRICING_BASES:
+        raise SettingNotConfigured(f"the pricing (per room or per person) is not set for {prop.name or 'this property'} "
+                                   "(Properties > edit > Pricing)")
+    if prop.pricing_basis == "person" and (not isinstance(adults, int) or adults < 1):
+        raise SettingNotConfigured("the number of adults is needed to price per person")
+    units = rooms if prop.pricing_basis == "room" else adults
     nights = (check_out - check_in).days
     per_night = [(check_in + timedelta(days=i), night_rate(rt, rules, check_in + timedelta(days=i)))
                  for i in range(nights)]
-    subtotal = sum(rate for _, rate in per_night) * rooms + extra_beds * prop.extra_bed_rate * nights
+    subtotal = sum(rate for _, rate in per_night) * units + extra_beds * prop.extra_bed_rate * nights
     if prop.gst_pct is None:  # saved in the dashboard (0 = rates include GST); never guessed
         raise SettingNotConfigured(f"the GST % for {prop.name or 'this property'} is not set in the dashboard "
                                    "(Properties > edit > GST)")
@@ -237,6 +280,8 @@ def free_units(rt: RoomType, bookings: list[Booking], check_in: date, check_out:
                    if b.room_type_id == rt.id and booking_blocks(b, now) and b.check_in <= day < b.check_out)
         worst = max(worst, used)
         day += timedelta(days=1)
+    if rt.units is None:  # the owner's room count is not saved: no room of this type is free to sell
+        return 0
     return max(rt.units - worst, 0)
 
 

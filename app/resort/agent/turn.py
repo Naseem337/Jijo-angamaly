@@ -586,7 +586,7 @@ def step_line(bot: Any, phone: str, lang: str) -> str:
     if step == "ask_location":
         return t("ask_location", lang, towns=towns_or(bot))
     if step == "ask_details":
-        return t("form", lang)
+        return bot.form_text(bot.repo.get_state(phone), lang)
     if step == "ask_rooms":
         return t("ask_rooms", lang)
     if step == "ask_extra_bed":

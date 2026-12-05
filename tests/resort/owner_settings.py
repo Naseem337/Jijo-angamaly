@@ -33,6 +33,8 @@ class Property(models.Property):
             self.adult_min_age = 6
         if not self.cancel_policy:
             self.cancel_policy = [dict(row) for row in TEST_TIERS]
+        if self.pricing_basis is None:
+            self.pricing_basis = "room"  # test value: per room, as before the option
 
 
 @dataclass
@@ -46,5 +48,11 @@ class RoomType(models.RoomType):
             self.max_occupancy = 3
         if self.adults_per_room_default is None:
             self.adults_per_room_default = min(2, self.max_adults)
+        if self.units is None:
+            self.units = 1
+        if self.base_rate is None:
+            self.base_rate = 1000  # test value: a valid rate
+        if self.priority is None:
+            self.priority = 1
         if self.advance_pct is None:
             self.advance_pct = 50

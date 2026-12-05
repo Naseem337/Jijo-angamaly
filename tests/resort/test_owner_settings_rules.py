@@ -22,8 +22,8 @@ from test_dashboard import env, login  # noqa: F401  (fixture)
 # ----------------------------------------------------------------------------- 1. saved maximum adults controls the room
 
 def test_1_the_saved_maximum_adults_and_default_per_room_control_capacity_not_a_fixed_number():
-    big = RoomType("P", "Family", units=3, max_adults=4, adults_per_room_default=2, max_children=2, max_occupancy=6)
-    small = RoomType("P", "Couple", units=3, max_adults=3, adults_per_room_default=2, max_children=0, max_occupancy=2)
+    big = RoomType("P", "Family", units=3, max_adults=4, adults_per_room_default=2, max_children=2, max_occupancy=6, base_rate=4000, priority=1)
+    small = RoomType("P", "Couple", units=3, max_adults=3, adults_per_room_default=2, max_children=0, max_occupancy=2, base_rate=4000, priority=2)
     assert (av.room_cap(big), av.base_per_room(big)) == (4, 2)  # 4 adults at most, 2 by default (no fixed 3)
     assert av.room_cap(small) == 2  # guests-per-room (2) is the lower limit
     assert av.plan_rooms(big, 8, 0, free=4) == (4, 0)  # 8 adults at the default of 2 per room
@@ -40,13 +40,13 @@ def test_2_a_room_type_with_capacity_not_saved_holds_nobody_and_lists_what_is_mi
     assert av.min_rooms(unset, 2, 0) is None and av.plan_rooms(unset, 2, 0, free=2) is None
     assert av.mixed_rooms([(unset, 2)], 2, 0) is None
     assert av.capacity_gaps(unset) == ["Max adults per room", "Adults per room (default)",
-                                       "Max guests per room (total)", "Max children per room"]
+                                       "Max guests per room (total)", "Max children per room", "Priority"]
 
 
 # ----------------------------------------------------------------------------- 3. GST and the invoice prefix are refused when unset
 
 def test_3_a_price_without_a_saved_gst_or_an_invoice_without_a_saved_prefix_is_refused():
-    prop = Property("Resort", gst_pct=None, invoice_prefix="")
+    prop = Property("Resort", gst_pct=None, invoice_prefix="", pricing_basis="room")
     rt = RoomType(prop.id, "Deluxe", units=1, base_rate=4000, advance_pct=50, max_adults=2, max_children=1,
                   max_occupancy=3, adults_per_room_default=2)
     d = date(2026, 12, 10)

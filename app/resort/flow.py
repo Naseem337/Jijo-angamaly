@@ -415,7 +415,7 @@ class BookingBot(IdProofMixin, ChatMixin):
                 lang = st.get("lang", "en")
                 if step == (self.repo.last_outbound_text(phone) or "") or spoke:
                     # just above, or right after the AI's words: the short pointer, never the long step twice
-                    step = t("fill_form", lang) if step == t("form", lang) else t("contact_again", lang) \
+                    step = t("fill_form", lang) if step == self.form_text(st, lang) else t("contact_again", lang) \
                         if step == t("ask_contact", lang) else step
                 if step != (self.repo.last_outbound_text(phone) or ""):
                     st["ok_reminded"] = step
@@ -456,7 +456,7 @@ class BookingBot(IdProofMixin, ChatMixin):
             step = self._open_step(phone, st)
             if step is None:
                 return self._converse(phone, st, text, in_id)  # nothing open: the AI answers about the photos
-            if step == (self.repo.last_outbound_text(phone) or "") and step == t("form", st.get("lang", "en")):
+            if step == (self.repo.last_outbound_text(phone) or "") and step == self.form_text(st, st.get("lang", "en")):
                 step = t("fill_form", st.get("lang", "en"))  # the form is just above: point to it, never silence
             self._text(phone, step, repeat_ok=True)
             return "next_step"
@@ -490,7 +490,7 @@ class BookingBot(IdProofMixin, ChatMixin):
                 if prop := self._known_place(st) or self._named_place(text):
                     st["form_place"] = prop.id
                     self._save(phone, st)
-                    self._text(phone, self._missing_form(lang, self._stay_known(phone, st)), repeat_ok=True)
+                    self._text(phone, self._missing_form(st, lang, self._stay_known(phone, st)), repeat_ok=True)
                 else:
                     self._text(phone, t("ask_location", lang, towns=self._towns_text()), repeat_ok=True)
             return "answered"  # the AI already answered this message above

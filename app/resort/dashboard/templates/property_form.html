@@ -67,6 +67,14 @@
   {{ field("Address", "address", p.address) }}{{ field("Map link", "map_url", p.map_url, "url") }}
   {{ field("Check-in time", "checkin_time", p.checkin_time, "time") }}{{ field("Check-out time", "checkout_time", p.checkout_time, "time") }}
   {{ field("Adults are persons above (years)", "adult_min_age", p.adult_min_age if p.adult_min_age is not none else '', "number", "The owner's age rule. Children are not asked or counted.", attrs='min="1" max="120" required') }}
+  <label class="field"><span>Charge the room rate</span>
+    <select name="pricing_basis" required>
+      <option value="" {% if p.pricing_basis not in ('room', 'person') %}selected{% endif %}>Choose one</option>
+      <option value="room" {% if p.pricing_basis == 'room' %}selected{% endif %}>Per room per night</option>
+      <option value="person" {% if p.pricing_basis == 'person' %}selected{% endif %}>Per adult per night</option>
+    </select>
+    <small>Per adult: the nightly rate is charged for every adult (children are not charged). Extra beds are charged separately.</small>
+  </label>
 </div>
 <label class="field"><span>Description</span>
   <textarea name="description" rows="5" maxlength="900" data-count="desc-count" placeholder="Describe the stay in a few warm sentences: the setting, the views, who it suits (families, couples, groups) and what makes it special.">{{ p.description }}</textarea>

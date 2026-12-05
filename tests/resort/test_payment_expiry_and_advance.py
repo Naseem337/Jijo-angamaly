@@ -119,6 +119,7 @@ def test_6_a_missing_category_advance_blocks_the_payment_link_with_a_configurati
     w = world
     prop_p1 = w.repo.get_property(w.p1.id)
     unset = _room(w, "Charlie", 1000, None)  # the owner never saved this category's advance
+    unset.advance_pct = None  # the test helper fills a test value; this category has none saved
     with pytest.raises(AdvanceNotConfigured, match="Charlie"):
         av.quote(prop_p1, unset, [], CI, CO, 1)  # no price with an advance is ever produced for it
     with pytest.raises(AdvanceNotConfigured):

@@ -738,13 +738,18 @@ class AgentTools:
             left -= part["beds"]
 
     def _price_of(self, prop: Property, parts: list[dict[str, Any]], ci: date, co: date,
-                  early: bool = False) -> dict[str, Any]:
+                  early: bool = False, adults: int | None = None) -> dict[str, Any]:
         """Totals from the dashboard rates now (an early check-in adds its fee per room). These are the only amounts the
         AI may use."""
         total = advance = fee_total = 0
         rates: set[int] = set()
-        for part in parts:
-            q = av.quote(prop, part["rt"], self.bot.repo.list_rate_rules(part["rt"].id), ci, co, part["rooms"], part["beds"])
+        # the adults of the stay, split over the parts (each category's own default first): the per-person price uses it
+        split = (av.split_adults([(part["rt"], part["rooms"]) for part in parts], adults) if adults is not None
+                 else [None] * len(parts))
+        for part, here in zip(parts, split):
+            part["adults"] = here
+            q = av.quote(prop, part["rt"], self.bot.repo.list_rate_rules(part["rt"].id), ci, co, part["rooms"], part["beds"],
+                         adults=here)
             fee = prop.early_checkin_rate * part["rooms"] if early else 0
             part_total = q.total + fee
             part_advance = av.advance_for(part["rt"], part_total) if fee else q.advance  # the category's own percentage
@@ -919,7 +924,7 @@ class AgentTools:
                 facts = self._photos(enq, prop, str(wish.get("kind") or "default"), str(wish.get("room_type") or ""), lang)
             reason = str(args.get("reason") or "booking")
             got = {"check_in": bool(ci), "check_out": bool(co), "persons": bool(adults), "rooms": wanted}
-            return done(True, {**facts, "missing": enq.missing, "form_lines": pp.form_lines(got),
+            return done(True, {**facts, "missing": enq.missing, "form_lines": pp.form_lines(got, prop.adult_min_age),
                                "form_reason": reason if reason in pp.FORM_REASONS else "booking"}, SENT_NOTE)
 
         # 2a. a per-person resort (Kanthalloor): the package for the nights, then the stay type; no rooms asked or checked
@@ -1076,8 +1081,8 @@ class AgentTools:
             enq.extra_beds = 0
             return done(False, {"problem": "extra beds are not offered at this resort"},
                         "Give the owner's numbers with talk_to_owner; never promise one.")
-        threes = av.rooms_above_default(adults, quoted, av.lowest_default(self.bot.repo.list_room_types(prop.id))) \
-            if prop.extra_bed_rate else 0
+        # the threshold is the SELECTED room categories' own saved defaults (never the lowest across all categories)
+        threes = av.rooms_needing_extra_bed([(p["rt"], p["rooms"]) for p in parts], adults) if prop.extra_bed_rate else 0
         capped = 0  # the answer was more than the rooms that hold 3 adults: capped, and the guest is told the maximum
         if threes and beds > threes:
             beds, capped = threes, threes
@@ -1096,7 +1101,7 @@ class AgentTools:
         key = f"{base}|{int(pending)}"
         answered_only = bool((cur.checked or {}).get("extra_bed_pending")) and not pending \
             and (cur.checked or {}).get("base") == base  # only the answer to the extra-bed question came
-        price = self._price_of(prop, parts, ci, co, early)
+        price = self._price_of(prop, parts, ci, co, early, adults)
         offered = [p["rt"] for p in parts]
         summary = " + ".join(_count_name(p["rooms"], p["rt"].name) for p in parts)
         enq.checked = {"available": True, "summary": summary, "rooms": quoted, "key": key, "pref": pref,
@@ -1448,7 +1453,7 @@ class AgentTools:
                 got = {"check_in": bool(enq.check_in), "check_out": bool(enq.check_out), "persons": bool(enq.adults),
                        "rooms": enq.rooms or 0}
                 enq.save(repo, phone)
-                return self._result(True, {"photos": 0, "dates_missing": True, "form_lines": pp.form_lines(got),
+                return self._result(True, {"photos": 0, "dates_missing": True, "form_lines": pp.form_lines(got, prop.adult_min_age),
                                            "form_reason": "availability"}, start, enq,
                                     "No photos yet: reply with the form (form_reason availability). Send photos only "
                                     "if the guest insists (insist=true).")
@@ -1600,7 +1605,7 @@ class AgentTools:
         for rt, counts in bot._fits(prop, bk):
             parts = [{"rt": rt, "rooms": counts[0], "beds": 0}]
             self._apply_beds(parts, beds if prop.extra_bed_rate else 0)
-            price = self._price_of(prop, parts, ci, co, early)
+            price = self._price_of(prop, parts, ci, co, early, bk["adults"])
             options.append({"room_type": rt.name, "rooms": counts[0], "extra_beds": parts[0]["beds"],
                             "total": price["total"], "current": rt.id == current})
         options.sort(key=lambda o: o["total"])
@@ -1683,7 +1688,7 @@ class AgentTools:
                                 start, enq, "No room is free for this stay, so there is no price: say so in one short "
                                 "line and offer other dates (or another room). Never the team handoff for a price "
                                 "question.")
-        price = self._price_of(prop, parts, ci, co, early and len(parts) == 1)
+        price = self._price_of(prop, parts, ci, co, early and len(parts) == 1, adults)
         beds = sum(p["beds"] for p in parts)
         room = " + ".join(_count_name(p["rooms"], p["rt"].name) for p in parts) if len(parts) > 1 else parts[0]["rt"].name
         rooms = sum(p["rooms"] for p in parts)
@@ -1847,7 +1852,7 @@ class AgentTools:
             enq.checked = None
             enq.save(repo, phone)
             return self._result(False, {"available": False}, start, enq, SENT_NOTE)
-        self._price_of(prop, parts, enq.check_in, enq.check_out, enq.early_checkin)  # fills each part's total
+        self._price_of(prop, parts, enq.check_in, enq.check_out, enq.early_checkin, enq.adults)  # fills each part's total
         name = str(args.get("guest_name") or "").strip()
         ctx, made, failure = self._make_booking(enq, prop, bk, parts, mix, lang, name, str(args.get("mobile") or "").strip(),
                                                 start, early=enq.early_checkin)
@@ -2039,7 +2044,7 @@ class AgentTools:
         head = _words(next((ln for ln in prop.intro.split("\n") if ln.strip()), ""))
         if prop.intro and not any(head and _words(o)[:len(head)] == head for o in outs):
             rts = sorted((r for r in bot.repo.list_room_types(prop.id) if r.active),
-                         key=lambda r: (r.priority, r.base_rate))
+                         key=lambda r: (r.priority is None, r.priority or 0, r.base_rate or 0))
             text = prop.intro
             if rts:  # {price} / {room} in the owner's text: the first-priority room's base rate
                 text = text.replace("{price}", _money(rts[0].base_rate)).replace("{room}", rts[0].name)
