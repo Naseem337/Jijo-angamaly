@@ -322,9 +322,11 @@ FORM_LINES = (("check_in", "Check in :"), ("check_out", "Check out :"), ("person
               ("rooms", "Number of rooms:"))  # the owner's form lines (i18n 'form'); rooms is optional
 
 
-def form_lines(got: dict[str, Any], adult_age: int | None) -> list[str]:
+def form_lines(got: dict[str, Any], adult_age: int | None, per_person: bool = False) -> list[str]:
     """The lines of the owner's form the guest has not filled yet ('dec 20 nu' leaves Check out and Number of adults).
-    The AI writes the form with exactly these lines (prompt: OWNER'S WORDS)."""
+    The AI writes the form with exactly these lines (prompt: OWNER'S WORDS).
+    A per-person resort (packages, e.g. Kanthalloor) has no rooms, so the 'Number of rooms' line is never asked there."""
     if adult_age is None:  # the owner's adult age rule is not saved: the form cannot be written (never a fixed age)
         raise ValueError("the adult age limit is not set in the dashboard")
-    return [line.format(age=adult_age) for key, line in FORM_LINES if not got.get(key)]
+    return [line.format(age=adult_age) for key, line in FORM_LINES
+            if not got.get(key) and not (per_person and key == "rooms")]

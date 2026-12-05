@@ -47,6 +47,12 @@ def test_2_without_a_saved_age_the_form_and_its_lines_are_refused_with_a_clear_m
         pp.form_lines({}, None)
 
 
+def test_per_person_resort_form_has_no_rooms_line():
+    # Kanthalloor (per-person packages): the form asks only dates and adults, never the number of rooms
+    assert pp.form_lines({}, 6, per_person=True) == ["Check in :", "Check out :", "Number of adults (above 6 years) :"]
+    assert pp.form_lines({"check_in": True}, 6, per_person=True) == ["Check out :", "Number of adults (above 6 years) :"]
+
+
 # ----------------------------------------------------------------------------- 3. the extra-bed question uses the offered category
 
 def test_3_the_extra_bed_question_follows_the_offered_room_category_only(world):
