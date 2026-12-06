@@ -1262,9 +1262,9 @@ class AgentTools:
             enq.stay_type, enq.package_confirmed = None, False
             package_booking.alert(bot, prop, "No stay type is switched on for the packages, so the guest could not be asked "
                                              "which stay they want. Switch one on (Active) in the package editor.")
-            return done(False, {"per_person": True, "problem": "no stay type is available to choose", "team_alerted": True},
-                        "Tell the guest in one short line, in their language, that the team will confirm the stay with "
-                        "them. Call talk_to_owner. Never name or invent a stay type.")
+            return done(False, {"per_person": True, "problem": "no stay type is switched on", "stay_types_free": []},
+                        "No stay is open for booking on this package right now. Say so in one short line in the guest's "
+                        "language and offer other dates. Do not hand off and never name or invent a stay type.")
         if said and stay is None:
             enq.stay_type = None
             return done(False, {"problem": f"'{said}' is not a stay type here", "stay_types": names},
@@ -1293,11 +1293,19 @@ class AgentTools:
         bbq = packages.bbq_offer(doc)
         facts = {"per_person": True, "nights": nights, "package": pkg["name"], "stay_types": names,
                  "bbq": {"rate_per_kg": bbq[0], "max_kg": bbq[1]} if bbq else None}
-        if stay is None:  # flow step 3: only the stay question; the package is sent once a stay is chosen
+        if stay is None:  # flow step 3: only the stay question, offering only the stays free for these dates and this group
             enq.bbq_kg, enq.stay_type, enq.package_confirmed = bbq_kg, None, False
-            self.out.text("ask_stay", f"Which stay would you like: {' or '.join(names)}?")
-            return done(True, {**facts, "stay_asked": True},
-                        "The question 'Which stay would you like?' was sent by code: reply nothing more about it.")
+            own = pb["id"] if pb else None
+            reasons = {s["name"]: self._units_fit(prop, s, ci, co, adults, own) for s in packages.enabled_stays(doc)}
+            fits = [name for name, why in reasons.items() if why is None]
+            if not fits:
+                return done(False, {**facts, "stay_problems": {k: v for k, v in reasons.items() if v}, "stay_types_free": []},
+                            "No stay is free for these dates and this group (stay_problems). Say the reason in one short line "
+                            "in your own words and offer other dates. Do not hand off unless the guest asks for a person.")
+            self.out.text("ask_stay", f"Which stay would you like: {' or '.join(fits)}?")
+            return done(True, {**facts, "stay_asked": True, "stay_types_free": fits},
+                        "The question 'Which stay would you like?' was sent by code, with only the stays free for these dates: "
+                        "reply nothing more about it.")
         # flow step 4: units free for these dates and the group fits them (a block asks the AI once, with the reason)
         problem = self._units_fit(prop, stay, ci, co, adults, pb["id"] if pb else None)
         if problem:

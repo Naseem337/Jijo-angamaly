@@ -147,7 +147,8 @@ def test_no_stay_switched_on_never_sends_a_blank_stay_question(world):
     w.repo.save_property(replace(prop(w), packages=doc))
     res, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
                                            "adults": 2}, said="Kanthalloor 10 nov to 12 nov 2 persons")
-    assert res["facts"]["problem"] == "no stay type is available to choose"
+    assert res["facts"]["problem"] == "no stay type is switched on"
+    assert not any("team will confirm" in text for _, text, _ in sent)
     assert not any("Which stay would you like" in text for _, text, _ in sent)
     assert not any(text.rstrip().endswith(": ?") for _, text, _ in sent)
 
