@@ -339,8 +339,6 @@ def problems_of(doc: dict[str, Any]) -> list[tuple[str, str]]:
         if stay["enabled"]:
             if (problem := _capacity_problem(stay)):
                 out.append((stay["id"], problem))
-            if not stay["description"]:
-                out.append((stay["id"], f"stay '{stay['name']}': the description is missing"))
     for pkg in doc["packages"]:
         if not pkg["enabled"]:
             continue
