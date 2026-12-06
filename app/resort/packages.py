@@ -341,8 +341,6 @@ def problems_of(doc: dict[str, Any]) -> list[tuple[str, str]]:
                 out.append((stay["id"], problem))
             if not stay["description"]:
                 out.append((stay["id"], f"stay '{stay['name']}': the description is missing"))
-            if not stay.get("kind"):
-                out.append((stay["id"], f"stay '{stay['name']}': choose its accommodation type"))
     for pkg in doc["packages"]:
         if not pkg["enabled"]:
             continue
@@ -784,23 +782,14 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
     limit = _check(errors, "BBQ limit", lambda: _opt(bbq_row, "max_kg", 1, 1000))
     if (rate is None) != (limit is None) and not errors:
         errors.append("BBQ: enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
-    # Jeep Safari add-on: a rate per jeep and the people it holds. Switched on needs both.
-    jeep = dict(doc.get("jeep") or {})
-    jeep_row = tree.get("jeep") if isinstance(tree.get("jeep"), dict) else {}
-    if "rate" in jeep_row or "capacity" in jeep_row:
-        jrate = _check(errors, "Jeep Safari: rate per jeep", lambda: _opt(jeep_row, "rate", 1, 10_000_000))
-        jcap = _check(errors, "Jeep Safari: capacity", lambda: _opt(jeep_row, "capacity", 1, 100))
-        jeep = {"rate": jrate, "capacity": jcap, "enabled": jeep_row.get("enabled") == "on"}
-        if jeep["enabled"] and (jrate is None or jcap is None) and not errors:
-            errors.append("Jeep Safari: enter the rate and the capacity to switch it on.")
-    # Common data (food menu, BBQ line) and common photos: one set for the whole property. The editor always sends them.
+    # Removed from the editor (per-person packages keep only the package description, itinerary, stays and photos):
+    # BBQ, the Jeep add-on, the food menu and custom sections are never kept, so nothing stale is sent to guests.
+    jeep = {}
     common_row = tree.get("common") if isinstance(tree.get("common"), dict) else {}
-    common_text = _text(common_row, "text", 4000) if "text" in common_row else doc.get("common_text", "")
+    common_text = ""
     common_photos = (_photos_of(common_row, "Common photos", usable, errors) if "photos_listed" in common_row
                      else doc.get("common_photos", []))
-    # The editor always sends "sections_listed" with its sections. A request without it keeps the saved sections.
-    listed = isinstance(tree.get("sec"), dict) and "_listed" in tree["sec"]
-    new_secs = _sections_of(tree, doc["sections"], ids, usable, errors) if listed else copy.deepcopy(doc["sections"])
+    new_secs = []
     new_doc = {"packages": new_pk, "stays": new_stays, "sections": new_secs,
                "bbq": {"rate_per_kg": rate, "max_kg": limit} if rate and limit else {},
                "common_text": common_text, "common_photos": common_photos, "jeep": jeep}
