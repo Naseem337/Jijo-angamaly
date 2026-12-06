@@ -221,3 +221,14 @@ def test_kanthalloor_asks_no_rooms_while_the_room_workflow_of_pozhiyoram_is_unch
     res, sent = call(w, "update_enquiry", {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12",
                                            "adults": 2}, said="Alleppey 10 nov to 12 nov 2 persons")
     assert res["next_step"] == "ask_rooms" and any("How many rooms would you need?" in t for _, t, _ in sent)
+
+
+def test_package_knowledge_is_in_the_facts_every_turn(world):
+    # the agent reads each ON package's itinerary and each ON stay's description as its knowledge base (facts.py)
+    from app.resort.agent.facts import build_facts
+    w = world
+    setup(w)
+    facts = build_facts(w.bot)
+    assert "PACKAGE KNOWLEDGE" in facts
+    assert "PACKAGE 'Package 2N' (2 night(s) / 3 days):" in facts and "Tea walk" in facts
+    assert "STAY 'Tent': Tent stay" in facts
