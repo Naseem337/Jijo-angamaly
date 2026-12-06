@@ -21,7 +21,6 @@ from typing import Any
 # chooses the durations they sell in the dashboard; each duration can be used by one package at a time.
 MAX_NIGHTS = 30
 FIELD_TYPES = ("text", "number", "price", "image", "document")
-MAX_SEND_PHOTOS = 3  # per package or stay, per message
 
 
 class PackageError(ValueError):
@@ -308,7 +307,8 @@ def apply(doc: dict[str, Any], action: str, form: Any, ref: str = "") -> str:
 
 
 def photo_refs_of(item: dict[str, Any]) -> list[str]:
-    return [p["ref"] for p in item.get("photos", [])][:MAX_SEND_PHOTOS]
+    """Every photo the owner saved for this package or stay, in the dashboard's order (no cap: all of them are sent)."""
+    return [p["ref"] for p in item.get("photos", [])]
 
 
 def all_refs(obj: Any) -> set[str]:
