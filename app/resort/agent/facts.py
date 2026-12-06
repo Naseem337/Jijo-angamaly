@@ -64,7 +64,7 @@ def _rooms(bot: Any, p: Any) -> list[str]:
 
 def _package_knowledge(bot: Any, p: Any) -> list[str]:
     """Per-person resorts (Kanthalloor): the owner's own description and itinerary of every ON package and stay, so the
-    agent can answer from them. No amounts here (they are stripped and come only from the tools)."""
+    agent can answer from them. Amounts in the owner's text are stripped; the only prices are the stored RATE lines."""
     if p.pricing != PER_PERSON or not p.packages:
         return []
     doc = packages.doc_of(p)
@@ -73,6 +73,10 @@ def _package_knowledge(bot: Any, p: Any) -> list[str]:
     for stay in packages.enabled_stays(doc):
         if desc := _clean(bot, stay.get("description", "")):
             out.append(f"  STAY '{stay['name']}': {desc}")
+    for pkg in packages.enabled_packages(doc):  # the stored per-person rates: the only prices the AI may state
+        for stay in packages.enabled_stays(doc):
+            if rate := pkg["rates"].get(stay["id"]):
+                out.append(f"  RATE: {stay['name']} in '{pkg['name']}' = ₹{rate:,} per person")
     for pkg in packages.enabled_packages(doc):
         out.append(f"  PACKAGE '{pkg['name']}' ({pkg['nights']} night(s) / {pkg['nights'] + 1} days):")
         if desc := _clean(bot, pkg.get("description", "")):

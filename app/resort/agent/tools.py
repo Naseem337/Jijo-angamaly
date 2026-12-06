@@ -1273,7 +1273,7 @@ class AgentTools:
         doc = packages.doc_of(prop)
         nights = (co - ci).days
         if nights > 2:  # owner: only 1 Night / 2 Days and 2 Nights / 3 Days exist; the 1-night package is sent (no price)
-            return self._per_person_long(prop, enq, doc, nights, done)
+            return self._per_person_long(prop, enq, doc, nights, done, ci, co, adults)
         said = str(args.get("stay_type") or "").strip()
         stay = packages.stay_for(doc, said or cur.stay_type or "")
         names = [s["name"] for s in packages.enabled_stays(doc)]
@@ -1373,25 +1373,24 @@ class AgentTools:
                     "sent by code. Ask the guest to confirm in one short line; do not repeat the amounts. When they say yes "
                     "(and you have their name and mobile number): confirm_package.")
 
-    def _per_person_long(self, prop: Property, enq: Enquiry, doc: dict[str, Any], nights: int, done: Any) -> dict[str, Any]:
-        """Flow step 2, more than 2 nights: the 1 Night / 2 Days package is sent, then the customised question (sent by code
-        in the next message). No stay is priced or held here. A yes is answered with the team's numbers (talk_to_owner)."""
-        pkg = packages.package_for(doc, 1)
+    def _per_person_long(self, prop: Property, enq: Enquiry, doc: dict[str, Any], nights: int, done: Any,
+                         ci: date, co: date, adults: int) -> dict[str, Any]:
+        """More than 2 nights: no package is sent (a stay of 3+ nights is not 1 Night or 2 Nights). The AI tells the guest
+        which packages the resort has (packages_offered, from the dashboard), then the stay question goes by code, with only
+        the stays free for these dates and this group. No stay is priced or held here."""
         enq.stay_type, enq.package_confirmed = None, False
-        if pkg is None:
-            return done(True, {"per_person": True, "nights": nights, "package": None,
-                               "nights_with_a_package": packages.nights_offered(doc)},
-                        "No package covers these nights: say so in your own words, offer nights_with_a_package, or call "
-                        "talk_to_owner. Invent no package and no price.")
-        facts = {"per_person": True, "nights": nights, "more_than_two_nights": True,
-                 "packages_offered": [p["name"] for p in packages.enabled_packages(doc)], "package_sent": pkg["name"]}
-        if enq.package_shown != pkg["id"]:
-            self._send_package(pkg, doc, None)
-            enq.package_shown = pkg["id"]
-            self.out.text("customised_ask", CUSTOMISED_ASK)
-        return done(True, facts, "Say in one short line that the packages available are packages_offered and that the "
-                                 "1 Night / 2 Days package was sent. Quote no price. If the guest says yes to a customised "
-                                 "package, call talk_to_owner: the team's numbers come back; give them once.")
+        offered = [p["name"] for p in packages.enabled_packages(doc)]
+        names = [s["name"] for s in packages.enabled_stays(doc)]
+        fits = [s["name"] for s in packages.enabled_stays(doc) if self._units_fit(prop, s, ci, co, adults, None) is None]
+        facts = {"per_person": True, "nights": nights, "more_than_two_nights": True, "packages_offered": offered,
+                 "stay_types": names, "stay_types_free": fits}
+        if not offered or not fits:
+            return done(True, facts, "No package or stay is open for these nights and this group. Say so in one short line "
+                                     "in the guest's language and offer other dates. Do not hand off.")
+        self.out.text("ask_stay", f"Which stay would you like: {' or '.join(fits)}?")
+        return done(True, {**facts, "stay_asked": True},
+                    "Say in one short line that the resort has the packages_offered packages and that the stay question follows. Quote no price and send no package text: code sends the stay "
+                    "question.")
 
     def confirm_package(self, args: dict[str, Any]) -> dict[str, Any]:
         """One guest's confirmation at a time: the per-guest lock makes a second 'yes' wait for the first, then see its
