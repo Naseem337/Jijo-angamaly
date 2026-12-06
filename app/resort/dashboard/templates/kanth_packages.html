@@ -120,7 +120,6 @@
     <label>Minimum adults per unit <input type="number" min="1" data-field name="st[{{ s.id }}][min_adults]" value="{{ s.min_adults if s.min_adults is not none else '' }}"></label>
     <label>Maximum adults per unit <input type="number" min="1" data-field name="st[{{ s.id }}][max_adults]" value="{{ s.max_adults if s.max_adults is not none else '' }}"></label>
   </div>
-  <label>Description (sent to guests as written) <textarea rows="6" data-field name="st[{{ s.id }}][description]">{{ s.description }}</textarea></label>
 
   <div class="row-actions">{{ row_tools() }}</div>
   <details class="photos-row">
@@ -162,7 +161,6 @@
     <label>Minimum adults per unit <input type="number" min="1" data-field name="st[__ST__][min_adults]" value=""></label>
     <label>Maximum adults per unit <input type="number" min="1" data-field name="st[__ST__][max_adults]" value=""></label>
   </div>
-  <label>Description (sent to guests as written) <textarea rows="6" data-field name="st[__ST__][description]"></textarea></label>
   <div class="row-actions">{{ row_tools() }}</div>
   <details class="photos-row">
     <summary>Photos · 0</summary>
