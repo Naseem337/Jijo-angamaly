@@ -661,12 +661,31 @@ class AgentTools:
         resort it stands for, as written or misspelt. A fact check against the dashboard, never a reading of intent."""
         if self.guest_text is None:
             return True  # not a guest turn (code calling the tool itself)
+        if self._answers_location_question(place):
+            return True  # '2nd one' / 'the second' to the location question: the town it means was offered
         said = set(self._guest_words())
         own = [w for w in _words(place) if len(w) >= 3]
         if own and all(any(same_name(s, w) for s in said) for w in own):
             return True
         props = [p for p in self.bot.repo.list_properties(active_only=False) if self._names_place(p, place)]
         return any(same_name(s, n) for p in props for n in self.bot._place_words(p) for s in said)
+
+    def _answers_location_question(self, place: str) -> bool:
+        """The guest is answering our location question: our last message listed the open towns, the guest's reply is
+        short, and the place the AI passes is one of those open towns. Code only checks that the town was offered; the AI
+        decides which one the guest means (a reply such as '2nd one' names no town in its own words)."""
+        if not self.guest_text or len(self.guest_text.split()) > 6:
+            return False
+        outs = [m for m in self.bot.repo.list_chat(self.phone, limit=10) if m.direction == "out"]
+        if not outs:
+            return False
+        last = outs[-1].text or ""
+        offered = [t for t in open_towns(self.bot) if t.casefold() in last.casefold()]
+        if len(offered) < 2:
+            return False
+        prop = self._our_place(place)
+        return prop is not None and prop.active and any(t.casefold() in place.casefold() or
+                                                        same_name(place.casefold(), t.casefold()) for t in offered)
 
     def _names_place(self, prop: Property, place: str) -> bool:
         """The AI's `place` is this resort: one of its dashboard names or aliases, as written or misspelt (a 5-letter start
