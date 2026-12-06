@@ -24,7 +24,7 @@
 <div class="photo-editor">
   <input type="hidden" data-field name="{{ prefix }}[photos_listed]" value="1">
   <div class="photo-list">{% for ph in item.photos %}{{ photo_row(prefix, 'ph' ~ loop.index0, ph) }}{% else %}<p class="none"><small>No photos yet.</small></p>{% endfor %}</div>
-  <label class="btn small file-btn">+ Add photo<input type="file" accept="image/jpeg,image/png" class="add-photo"></label>
+  <label class="btn small file-btn">+ Add photos<input type="file" accept="image/jpeg,image/png" multiple class="add-photo"></label>
 </div>
 {%- endmacro %}
 {% macro field_row(sc, f) -%}
@@ -277,18 +277,24 @@
     } else if (t.classList.contains('add-photo')) {
       var list = t.closest('.photo-editor').querySelector('.photo-list');
       var prefix = ownerPrefix(t);
-      var pendingNew = uploadFile(t.files[0]);
+      var files = Array.prototype.slice.call(t.files || []);
       t.value = '';
-      pendingNew.then(function (ref) {
-        if (!ref || !prefix) return;
-        clearNone(list);
-        var el = fromTemplate('tpl-photo', { '__PFX__': prefix, '__TK__': token('new-ph') });
-        el.querySelector('.photo-ref').value = ref;
-        var img = el.querySelector('.photo-img');
-        img.src = ref; img.hidden = false;
-        list.appendChild(el);
-        renumberAll();
-        setDirty(true);
+      // several photos at once: uploaded one after another so they keep the order they were picked in
+      var chain = Promise.resolve();
+      files.forEach(function (file) {
+        chain = chain.then(function () {
+          return uploadFile(file).then(function (ref) {
+            if (!ref || !prefix) return;
+            clearNone(list);
+            var el = fromTemplate('tpl-photo', { '__PFX__': prefix, '__TK__': token('new-ph') });
+            el.querySelector('.photo-ref').value = ref;
+            var img = el.querySelector('.photo-img');
+            img.src = ref; img.hidden = false;
+            list.appendChild(el);
+            renumberAll();
+            setDirty(true);
+          });
+        });
       });
     } else if (t.classList.contains('field-file')) {
       var fldEl = t.closest('.fld');
