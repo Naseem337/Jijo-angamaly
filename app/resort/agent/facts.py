@@ -14,7 +14,9 @@ import re
 from typing import Any
 
 from app.resort import availability as av
+from app.resort import packages
 from app.resort.chat import display_phone
+from app.resort.models import PER_PERSON
 
 _SLOT = re.compile(r"\{[a-z_]+\}")
 
@@ -60,6 +62,32 @@ def _rooms(bot: Any, p: Any) -> list[str]:
     return out
 
 
+def _package_knowledge(bot: Any, p: Any) -> list[str]:
+    """Per-person resorts (Kanthalloor): the owner's own description and itinerary of every ON package and stay, so the
+    agent can answer from them. No amounts here (they are stripped and come only from the tools)."""
+    if p.pricing != PER_PERSON or not p.packages:
+        return []
+    doc = packages.doc_of(p)
+    out = ["  PACKAGE KNOWLEDGE (owner's own text; read it before answering any question about a package, a stay, the "
+           "itinerary, timings or what a day has; answer in the guest's language, quoting times and names exactly):"]
+    for stay in packages.enabled_stays(doc):
+        if desc := _clean(bot, stay.get("description", "")):
+            out.append(f"  STAY '{stay['name']}': {desc}")
+    for pkg in packages.enabled_packages(doc):
+        out.append(f"  PACKAGE '{pkg['name']}' ({pkg['nights']} night(s) / {pkg['nights'] + 1} days):")
+        if desc := _clean(bot, pkg.get("description", "")):
+            out.append(f"    About: {desc}")
+        for day in pkg.get("itinerary", []):
+            title = day.get("title") or "Activities"
+            out.append(f"    {title}:")
+            for item in day.get("items", []):
+                line = f"      - {_clean(bot, item['name'])}"
+                if extra := _clean(bot, item.get("description", "")):
+                    line += f" ({extra})"
+                out.append(line)
+    return out if len(out) > 1 else []
+
+
 def build_facts(bot: Any) -> str:
     out = bot._closed_facts()
     for p in bot._places():
@@ -96,4 +124,5 @@ def build_facts(bot: Any) -> str:
             out.append("  OWNER ANSWER topics (question on one of these, any language → owner_answer(topic)): "
                        + "; ".join(f"'{a['topic']}' (e.g. {a.get('examples') or a['topic']})" for a in topics))
         out += _rooms(bot, p)
+        out += _package_knowledge(bot, p)
     return "\n".join(out)
