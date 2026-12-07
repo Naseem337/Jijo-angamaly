@@ -18,7 +18,7 @@ import difflib
 import json
 import logging
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.providers.llm import ToolSpec
@@ -103,7 +103,12 @@ TOOL_SCHEMAS = [
             "check_out": DATE_FIELD,
             "nights": {"type": "integer", "description": "instead of check_out"},
             "stay_type": {"type": "string", "description": "per-person resorts only (no rooms): the stay the guest picked, "
-                                                         "'A-Frame' or 'Tent' as the resort lists them"},
+                                                         "'A-Frame' or 'Tent' as the resort lists them. Any clear wording "
+                                                         "for it counts ('a frame', 'aframe', 'tent'). Pass it on any message "
+                                                         "where the guest names one, even if no question was asked."},
+            "stay_reply_unclear": {"type": "boolean", "description": "true only when the guest answered the stay question "
+                                   "with something unclear ('ok', 'hmm', 'maybe'): code then asks once more in another "
+                                   "form. Never for a stay name."},
             "bbq_kg": {"type": "integer", "description": "per-person resorts only: BBQ kilos ONLY if the guest asked for BBQ; "
                                                        "never guess it"},
             "adults": {"type": "integer", "description": "adults above the property's age limit (see the property facts). Others coming WITH the guest: count the "
@@ -804,6 +809,11 @@ class AgentTools:
         lang = I18N_LANG[style]
         enq = Enquiry.from_dict(cur.to_dict())
         enq.language = style
+        # 12 hours of silence: the asked-marks are cleared, the saved values stay (the next question may be asked again)
+        now_msg = bot.clock.now()
+        if cur.touched_at and now_msg - datetime.fromisoformat(cur.touched_at) > timedelta(hours=12):
+            enq.asked = {}
+        enq.touched_at = now_msg.isoformat()
         held = bot._open_hold(phone)
         enq.booking_id, enq.link_open = (held[0].id, True) if held else (None, False)
         paid_up = [b for b in repo.list_bookings(phone=phone, limit=10)
@@ -879,6 +889,10 @@ class AgentTools:
             return done(True, facts, SENT_NOTE)
         enq.place = prop.id
         enq.per_person = prop.pricing == PER_PERSON
+        if enq.per_person and args.get("stay_type"):  # saved as soon as the guest names it, even before the dates
+            if hit := packages.stay_for(packages.doc_of(prop), str(args["stay_type"])):
+                enq.stay_type = hit["id"]
+                enq.asked.pop("stay", None)  # the question is answered: it may be asked again only after a change
         wish, enq.photo_wish = cur.photo_wish, None  # photos asked for before the resort was known
 
         # the stay as the AI passes it; what it leaves out stays as saved (a field the AI forgets is never lost)
@@ -1264,6 +1278,22 @@ class AgentTools:
             return str(exc)
         return None
 
+    def _ask_stay_once(self, enq: Enquiry, fits: list[str], unclear: bool) -> bool:
+        """The stay question, asked by code at most twice: once, then once more in a different form only when the AI says
+        the guest's reply was unclear (stay_reply_unclear). Never twice in one turn. Returns whether it was sent."""
+        if "ask_stay" in self.out.keys:
+            return False
+        mark = enq.asked.get("stay", 0)
+        if mark == 0:
+            text = f"Which stay would you like: {' or '.join(fits)}?"
+        elif mark == 1 and unclear:
+            text = f"Would you like {' or '.join(fits)}? Just tell me which one."
+        else:
+            return False  # asked, and the answer was not clear enough to ask again: stop asking for it
+        self.out.text("ask_stay", text)
+        enq.asked["stay"] = mark + 1
+        return True
+
     def _per_person(self, prop: Property, enq: Enquiry, cur: Enquiry, args: dict[str, Any], ci: date, co: date,
                     adults: int, done: Any) -> dict[str, Any]:
         """A per-person resort (Kanthalloor): the package for the nights, then the stay type the guest picks, then the
@@ -1273,7 +1303,7 @@ class AgentTools:
         doc = packages.doc_of(prop)
         nights = (co - ci).days
         if nights > 2:  # owner: only 1 Night / 2 Days and 2 Nights / 3 Days exist; the 1-night package is sent (no price)
-            return self._per_person_long(prop, enq, doc, nights, done, ci, co, adults)
+            return self._per_person_long(prop, enq, doc, nights, done, ci, co, adults, args)
         said = str(args.get("stay_type") or "").strip()
         stay = packages.stay_for(doc, said or cur.stay_type or "")
         names = [s["name"] for s in packages.enabled_stays(doc)]
@@ -1284,8 +1314,7 @@ class AgentTools:
             return done(False, {"per_person": True, "problem": "no stay type is switched on", "stay_types_free": []},
                         "No stay is open for booking on this package right now. Say so in one short line in the guest's "
                         "language and offer other dates. Do not hand off and never name or invent a stay type.")
-        if said and stay is None:
-            enq.stay_type = None
+        if said and stay is None:  # an unclear name never wipes a stay already saved: the saved one stays
             return done(False, {"problem": f"'{said}' is not a stay type here", "stay_types": names},
                         "Ask which stay the guest wants (stay_types) in one short line; never invent one.")
         pkg = packages.package_for(doc, nights)
@@ -1321,10 +1350,11 @@ class AgentTools:
                 return done(False, {**facts, "stay_problems": {k: v for k, v in reasons.items() if v}, "stay_types_free": []},
                             "No stay is free for these dates and this group (stay_problems). Say the reason in one short line "
                             "in your own words and offer other dates. Do not hand off unless the guest asks for a person.")
-            self.out.text("ask_stay", f"Which stay would you like: {' or '.join(fits)}?")
-            return done(True, {**facts, "stay_asked": True, "stay_types_free": fits},
-                        "The question 'Which stay would you like?' was sent by code, with only the stays free for these dates: "
-                        "reply nothing more about it.")
+            sent = self._ask_stay_once(enq, fits, bool(args.get("stay_reply_unclear")))
+            note = ("The question 'Which stay would you like?' was sent by code, with only the stays free for these dates: "
+                    "reply nothing more about it.") if sent else (
+                    "The stay question was already asked: do not ask it again. Answer what the guest said in one short line.")
+            return done(True, {**facts, "stay_asked": sent, "stay_types_free": fits}, note)
         # flow step 4: units free for these dates and the group fits them (a block asks the AI once, with the reason)
         problem = self._units_fit(prop, stay, ci, co, adults, pb["id"] if pb else None)
         if problem:
@@ -1376,7 +1406,7 @@ class AgentTools:
                     "(and you have their name and mobile number): confirm_package.")
 
     def _per_person_long(self, prop: Property, enq: Enquiry, doc: dict[str, Any], nights: int, done: Any,
-                         ci: date, co: date, adults: int) -> dict[str, Any]:
+                         ci: date, co: date, adults: int, args: dict[str, Any]) -> dict[str, Any]:
         """More than 2 nights: no package is sent (a stay of 3+ nights is not 1 Night or 2 Nights). The AI tells the guest
         which packages the resort has (packages_offered, from the dashboard), then the stay question goes by code, with only
         the stays free for these dates and this group. No stay is priced or held here."""
@@ -1389,7 +1419,7 @@ class AgentTools:
         if not offered or not fits:
             return done(True, facts, "No package or stay is open for these nights and this group. Say so in one short line "
                                      "in the guest's language and offer other dates. Do not hand off.")
-        self.out.text("ask_stay", f"Which stay would you like: {' or '.join(fits)}?")
+        self._ask_stay_once(enq, fits, bool(args.get("stay_reply_unclear")))
         return done(True, {**facts, "stay_asked": True},
                     "Say in one short line that the resort has the packages_offered packages and that the stay question follows. Quote no price and send no package text: code sends the stay "
                     "question.")
@@ -1765,6 +1795,34 @@ class AgentTools:
                             "Quote the owner's value exactly, and the jeep_safari rate and capacity when they are in facts. "
                             "An add-on is not part of the package total.")
 
+    def _per_person_price(self, prop: Property, enq: Enquiry, start: int) -> dict[str, Any]:
+        """The package price from the stored per-person rates, for the stay the guest chose, or both stays when none is
+        chosen. Only the rate per person is given until the glimpse (the stay summary) has been sent; then the total
+        (rate x adults) is listed too. No room, unit or availability check runs here."""
+        doc = packages.doc_of(prop)
+        nights = (enq.check_out - enq.check_in).days
+        pkg = packages.package_for(doc, nights) if nights <= 2 else None
+        if pkg is None:
+            return self._result(True, {"per_person": True, "nights": nights,
+                                       "nights_with_a_package": packages.nights_offered(doc)}, start, enq,
+                                "No package covers these nights: offer nights_with_a_package in one line. Quote no price.")
+        glimpse = bool(enq.stay_type and enq.package_shown)  # the stay summary (with the total) was already sent
+        stays = [s for s in packages.enabled_stays(doc) if not enq.stay_type or s["id"] == enq.stay_type]
+        rows = []
+        for stay in stays:
+            try:
+                rate = packages.rate_for(pkg, stay)
+            except packages.PackageError:
+                continue  # no rate saved for this stay: it is not quoted
+            row: dict[str, Any] = {"stay": stay["name"], "rate_per_person": rate}
+            if glimpse:
+                row["total"] = rate * enq.adults  # rate x adults, only after the glimpse
+            rows.append(row)
+        return self._result(True, {"per_person": True, "package": pkg["name"], "nights": nights, "adults": enq.adults,
+                                   "prices": rows, "total_shown": glimpse}, start, enq,
+                            "Quote only the amounts in prices: the rate per person for each stay, and the total only where "
+                            "a total is listed. Say 'per person'. Do not check or mention availability.")
+
     def get_price(self, args: dict[str, Any]) -> dict[str, Any]:
         """The price of the known stay (or the stay on the open payment link) from the dashboard rates now. It only
         answers: the Enquiry, the booking and the payment link are never changed, and the room is never switched."""
@@ -1783,6 +1841,10 @@ class AgentTools:
                                 "The booking is PAID. A balance question → \"The balance of ₹{balance_at_property} is "
                                 "paid at the property during check-in.\" Never ask for the advance or a payment link. "
                                 "A price for OTHER dates → update_enquiry with that new stay, then get_price again.")
+        if enq.place and enq.check_in and enq.check_out and enq.adults and (
+                pp_prop := repo.get_property(enq.place)) is not None and pp_prop.pricing == PER_PERSON:
+            # a per-person resort (packages): the price is the stored rate, never a room or unit check
+            return self._per_person_price(pp_prop, enq, start)
         if enq.place and enq.check_in and enq.check_out and enq.adults:
             prop = repo.get_property(enq.place)
             ci, co, adults, children = enq.check_in, enq.check_out, enq.adults, 0

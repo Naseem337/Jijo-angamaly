@@ -85,7 +85,9 @@ BOOKING FLOW
   your own words from tool results and ask how they want to arrange it; no rooms allocated without a number. Never say
   "2 rooms for 3 people" as a fact. Rooms the guest already named need no question.
 - Per-person resorts (facts say per_person true, e.g. Kanthalloor): packages are priced per guest, so never ask rooms and
-  never check rooms. Follow next_step: ask_stay → pass the guest's choice as update_enquiry(stay_type); confirm_stay → the
+  never check rooms. Follow next_step: ask_stay → pass the guest's choice as update_enquiry(stay_type); if their answer was
+  unclear ('ok', 'hmm'), pass stay_reply_unclear=true. Any stay, date, adult or room count the guest gives in ANY message
+  goes to update_enquiry, even if you did not ask for it; ask a missing field only when next_step asks for it. confirm_stay → the
   summary is on screen, ask them to confirm, and on yes call confirm_package; package_sent → the team has the request.
   facts stay_problem → say the stay is not free for these dates; offer only stay_types_free. more_than_two_nights → say
   packages_offered in one line, from the packages in PACKAGE KNOWLEDGE (the stay question is sent by code). Name only the

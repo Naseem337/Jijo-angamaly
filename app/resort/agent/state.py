@@ -75,6 +75,8 @@ class Enquiry:
     package_confirmed: bool = False  # per-person resorts: the guest said yes to the summary (team alerted)
     package_booking_id: str | None = None  # per-person resorts: the package booking made for this enquiry (PB-...)
     bbq_kg: int = 0  # per-person resorts: BBQ kilos the guest asked for (0 = none, never added by code)
+    asked: dict[str, int] = field(default_factory=dict)  # field -> how many times code asked for it (e.g. {"stay": 1})
+    touched_at: str | None = None  # last time the guest's message reached the enquiry (12 h of silence clears `asked`)
 
     @property
     def active(self) -> bool:
@@ -197,7 +199,8 @@ class Enquiry:
                 "checked_at": self.checked_at, "saved_on": self.saved_on, "dates_passed": self.dates_passed,
                 "per_person": self.per_person, "stay_type": self.stay_type, "package_shown": self.package_shown,
                 "package_confirmed": self.package_confirmed,
-                "package_booking_id": self.package_booking_id, "bbq_kg": self.bbq_kg}
+                "package_booking_id": self.package_booking_id, "bbq_kg": self.bbq_kg,
+                "asked": self.asked, "touched_at": self.touched_at}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> Enquiry:
@@ -223,7 +226,8 @@ class Enquiry:
                    per_person=bool(d.get("per_person")), stay_type=d.get("stay_type") or None,
                    package_shown=d.get("package_shown") or None,
                    package_confirmed=bool(d.get("package_confirmed")),
-                   package_booking_id=d.get("package_booking_id") or None, bbq_kg=int(d.get("bbq_kg") or 0))
+                   package_booking_id=d.get("package_booking_id") or None, bbq_kg=int(d.get("bbq_kg") or 0),
+                   asked={k: int(v) for k, v in (d.get("asked") or {}).items()}, touched_at=d.get("touched_at") or None)
 
     @classmethod
     def load(cls, repo: Any, phone: str) -> Enquiry:
