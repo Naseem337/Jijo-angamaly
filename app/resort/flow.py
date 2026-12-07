@@ -661,6 +661,8 @@ class BookingBot(IdProofMixin, ChatMixin):
                 self.payments.cancel_link(b.payment_link_id)
             except PaymentError as exc:
                 log.warning("Could not close the old link of %s: %s", b.id, exc)
+                self._alert(None, f"Old payment link {b.payment_link_id} of booking {b.id} could not be closed ({exc}). "
+                                  f"Close it in Cashfree: it can still be paid at the old amount.", b.property_id)
         if discount:
             stamp = to_ist(now).strftime("%d %b %H:%M")
             b.notes = (b.notes + f"\n[{stamp} {by}] Discount Rs {discount}: total Rs {b.total} -> Rs {total}").strip()

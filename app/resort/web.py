@@ -1,7 +1,8 @@
-"""Resort webhooks: Meta (WhatsApp) at /resort/webhook and Razorpay at /resort/razorpay/webhook.
+"""Resort webhooks: Meta (WhatsApp) at /resort/webhook and Cashfree payment links at /resort/cashfree/webhook.
 
 Meta env: RESORT_WHATSAPP_VERIFY_TOKEN, RESORT_WHATSAPP_APP_SECRET, RESORT_WHATSAPP_PHONE_NUMBER_ID.
-Razorpay env: RAZORPAY_WEBHOOK_SECRET. Both POSTs answer 200 quickly and work in a background task.
+Cashfree env: CASHFREE_SECRET_KEY (also checks the webhook signature). The room path answers 200 quickly and works in a
+background task; the Kanthalloor package path is processed before answering.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from fastapi.responses import PlainTextResponse
 
 from app.resort import package_booking
 from app.resort.i18n import t
-from app.resort.payments import PaymentEvent, parse_event, verify_webhook_signature
+from app.resort.payments import PaymentEvent, parse_event, parse_webhook_body, verify_webhook_signature
 from app.resort.services import ResortServices, build_resort_services, get_services
 from app.whatsapp.parse import parse_echoes, parse_webhook, verify_signature
 
@@ -112,11 +113,15 @@ def _handle_message(services: ResortServices, msg) -> None:
         log.exception("Failed to handle resort message %s", msg.id)
 
 
-# --------------------------------------------------------------------------- Razorpay
+# --------------------------------------------------------------------------- Cashfree payments
 
 
 def handle_payment_event(services: ResortServices, event: PaymentEvent) -> str:
     bot = services.bot
+    if event.kind == "partial":  # part of the advance came in: NOT paid, the hold is kept, the team decides (checked first)
+        bot.alert_staff(f"Partial payment of Rs {event.amount_rupees} on link {event.payment_link_id} (booking "
+                        f"{event.booking_id}). The booking is NOT marked paid. Check it in Cashfree.")
+        return "partial: staff told"
     if package_booking.is_package_id(event.booking_id):  # Kanthalloor package bookings have their own path
         return package_booking.handle_event(bot, event, bot.clock.now())
     ids = {"booking_id": event.booking_id, "link_id": event.payment_link_id}
@@ -130,36 +135,60 @@ def handle_payment_event(services: ResortServices, event: PaymentEvent) -> str:
     return bot.payment_expired(**ids)  # expired / cancelled
 
 
-@router.post("/resort/razorpay/webhook")
-async def razorpay_webhook(request: Request, background: BackgroundTasks) -> dict[str, str]:
-    body = await request.body()
-    if not verify_webhook_signature(body, request.headers.get("x-razorpay-signature"),
-                                    os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")):
-        log.warning("Rejected Razorpay webhook: bad signature")
-        raise HTTPException(400, "bad signature")
+def _reject_webhook(request: Request, reason: str) -> None:
+    """A rejected Cashfree webhook: logged and one staff alert (the reason only, never a header value or a secret)."""
+    log.warning("Rejected Cashfree webhook: %s", reason)
     try:
-        event = parse_event(json.loads(body))
+        _services(request).bot.alert_staff(f"Cashfree webhook rejected: {reason}")
+    except Exception:
+        log.exception("Could not alert staff about a rejected Cashfree webhook")
+    raise HTTPException(401, "unauthorized")
+
+
+@router.post("/resort/cashfree/webhook")
+async def cashfree_webhook(request: Request, background: BackgroundTasks) -> dict[str, str]:
+    # The headers are checked BEFORE the body is read. The signature covers timestamp + the raw body, so the body is
+    # verified exactly as received, before any JSON parsing.
+    timestamp = request.headers.get("x-webhook-timestamp")
+    signature = request.headers.get("x-webhook-signature")
+    if not timestamp or not signature:
+        _reject_webhook(request, "signature headers missing")
+    body = await request.body()
+    if not verify_webhook_signature(body, timestamp, signature, os.environ.get("CASHFREE_SECRET_KEY", "")):
+        _reject_webhook(request, "signature does not match")
+    # Signed but unreadable (malformed, or a format we do not parse): nothing is marked paid, and staff are told.
+    try:
+        event = parse_event(parse_webhook_body(body, request.headers.get("content-type", "")))
     except ValueError as exc:
-        raise HTTPException(400, "invalid JSON") from exc
+        log.warning("Cashfree webhook body could not be read: %s", exc)
+        try:
+            _services(request).bot.alert_staff("Cashfree webhook could not be read (malformed or unsupported format). "
+                                               "Nothing was marked paid. Check Cashfree's webhook log.")
+        except Exception:
+            log.exception("Could not alert staff about an unreadable Cashfree webhook")
+        raise HTTPException(400, "unreadable webhook body") from exc
     if event is None:
         return {"status": "ignored"}
     services = _services(request)
     if package_booking.is_package_id(event.booking_id):
-        # Kanthalloor: processed BEFORE answering. A crash or restart mid-way answers Razorpay with an error, and Razorpay
+        # Kanthalloor: processed BEFORE answering. A crash or restart mid-way answers Cashfree with an error, and Cashfree
         # sends the event again (it retries only non-2xx answers). The room path below is unchanged.
         try:
             await run_in_threadpool(handle_payment_event, services, event)
         except Exception as exc:
-            log.exception("Package payment event %s not processed; Razorpay will retry", event.kind)
+            log.exception("Package payment event %s not processed; Cashfree will retry", event.kind)
+            services.bot.alert_staff(f"Cashfree {event.kind} for {event.booking_id} not processed: {type(exc).__name__}")
             raise HTTPException(500, "not processed, retry") from exc
         return {"status": "ok"}
 
     def run() -> None:
+        # a repeated event for a paid booking is answered 'already_paid' by mark_paid: nothing is sent twice
         try:
-            log.info("Razorpay %s for %s: %s", event.kind, event.booking_id or event.payment_link_id,
+            log.info("Cashfree %s for %s: %s", event.kind, event.booking_id or event.payment_link_id,
                      handle_payment_event(services, event))
-        except Exception:
-            log.exception("Razorpay event %s failed", event.kind)
+        except Exception as exc:
+            log.exception("Cashfree event %s failed", event.kind)
+            services.bot.alert_staff(f"Cashfree {event.kind} for {event.booking_id} failed: {type(exc).__name__}")
 
     background.add_task(run)
     return {"status": "ok"}

@@ -1177,7 +1177,7 @@ class AgentTools:
             guest = repo.get_guest(phone)
             enq.contact = {"name": stay.get("guest_name") or (guest.name if guest else ""),
                            "mobile": stay.get("mobile") or "same", "old_ids": [b.id for b in held]}
-            bot.close_old_holds(phone, set())
+            bot.close_old_holds(phone, set(), out=self.out)
             held, closed_link = [], True
             enq.booking_id, enq.link_open = None, False
         if held and changed and not pending:  # a change after the payment link: the old link is closed, a new link goes
@@ -2114,6 +2114,9 @@ class AgentTools:
             status = bot.payments.link_status(old.payment_link_id)
         except PaymentError as exc:
             log.error("Expired link: the payment status of %s could not be checked: %s", old.id, exc)
+            self.out.staff("staff:alert", f"Expired payment link {old.payment_link_id} of booking {old.id}: its status "
+                           f"could not be checked in Cashfree ({exc}). Guest asked to be re-linked; please check it.",
+                           bot.staff_numbers(old.property_id))
             return self._result(False, {"problem": "payment status could not be checked", "numbers": numbers}, start,
                                 enq, "Reply exactly \"Please contact the team directly: {numbers}\". Promise nothing.")
         if status.get("paid"):  # paid on the old link: verified, confirmed the normal way, no new link
@@ -2134,6 +2137,9 @@ class AgentTools:
                 int((now + max(hold, timedelta(minutes=16))).timestamp()))
         except PaymentError as exc:
             log.error("Expired link: a new link for %s could not be made: %s", old.id, exc)
+            self.out.staff("staff:alert", f"Expired payment link of booking {old.id}: a new Cashfree link could not be "
+                           f"made ({exc}). The guest was told to contact the team; please send the payment.",
+                           bot.staff_numbers(old.property_id))
             return self._result(False, {"problem": "payment link could not be created", "numbers": numbers}, start, enq,
                                 "Reply exactly \"Please contact the team directly: {numbers}\". Promise nothing.")
         try:
@@ -2157,6 +2163,9 @@ class AgentTools:
                 bot.payments.cancel_link(old_link)  # closed so it can never be paid at the same amount twice
             except PaymentError as exc:
                 log.warning("Could not close the expired link of %s: %s", old.id, exc)
+                self.out.staff("staff:alert", f"Expired payment link {old_link} of booking {old.id} could not be closed "
+                               f"({exc}). Close it in Cashfree: it can still be paid at the old amount.",
+                               bot.staff_numbers(old.property_id))
         self.out.text("pay", pay_text(old, lang, now))
         enq.booking_id, enq.link_open = old.id, True
         enq.save(repo, self.phone)

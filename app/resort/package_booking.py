@@ -20,7 +20,7 @@ from typing import Any
 
 from app.resort import packages
 from app.resort.db import DuplicatePackageBooking, LeaseBusy, SoldOut
-from app.resort.payments import PaymentError, RazorpayPayments
+from app.resort.payments import CashfreePayments, PaymentError
 
 log = logging.getLogger(__name__)
 
@@ -45,10 +45,10 @@ def is_package_id(booking_id: str) -> bool:
 
 
 def require_provider(bot: Any) -> None:
-    """Package payment links come only from the real Razorpay client. With no keys the mock would hand guests a fake
+    """Package payment links come only from the real Cashfree client. With no keys the mock would hand guests a fake
     link, so this refuses instead (PaymentError: the caller alerts the team and offers no link)."""
-    if not isinstance(bot.payments, RazorpayPayments):
-        raise PaymentError("Razorpay is not configured: no package payment link can be made")
+    if not isinstance(bot.payments, CashfreePayments):
+        raise PaymentError("Cashfree is not configured: no package payment link can be made")
 
 
 def is_live(pb: dict[str, Any], now: datetime) -> bool:
@@ -378,8 +378,11 @@ def cancel(bot: Any, pb_id: str, now: datetime) -> str:
             bot.repo.guard()
             try:
                 bot.payments.cancel_link(pb["payment_link_id"])
-            except PaymentError:
-                log.warning("Could not close the link of cancelled package %s", pb_id)
+            except PaymentError as exc:
+                log.warning("Could not close the link of cancelled package %s: %s", pb_id, exc)
+                alert(bot, pb["property_id"], f"Package booking {pb_id} was cancelled, but its payment link "
+                                              f"{pb['payment_link_id']} could not be closed ({exc}). Close it in Cashfree "
+                                              f"so it cannot be paid.", pb_id)
         pb.update(status="cancelled", updated_at=now.isoformat(), units=[], occupancy=[])
         pb["history"].append("cancelled by the owner")
         bot.repo.save_package_booking(pb)

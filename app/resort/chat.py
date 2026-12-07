@@ -4199,7 +4199,7 @@ class ChatMixin:
         return {"ok": True, "booking_id": parts[0].id,
                 "note": "the enquiry summary and the payment link are sent automatically. Reply exactly [no reply]."}
 
-    def close_old_holds(self, phone: str, keep: set[str]) -> int:
+    def close_old_holds(self, phone: str, keep: set[str], out: Any = None) -> int:
         """Close this guest's other unpaid enquiries and their payment links (owner, 2026-11-19: a guest who left one
         enquiry unpaid and booked other dates got 'your payment link is still open' after paying the new one)."""
         closed = 0
@@ -4211,6 +4211,12 @@ class ChatMixin:
                     self.payments.cancel_link(old.payment_link_id)
                 except Exception as exc:  # a link that cannot be closed must never stop the booking
                     log.warning("Could not close the old link of %s: %s", old.id, exc)
+                    text = (f"Old payment link {old.payment_link_id} of booking {old.id} could not be closed ({exc}). "
+                            f"Close it in Cashfree before the guest pays it.")
+                    if out is None:
+                        self.alert_staff(text, old.property_id)
+                    else:  # an agent turn: through the outbox, so a dry run sends nothing
+                        out.staff("staff:alert", text, self.staff_numbers(old.property_id))
             old.status = "expired"
             old.notes = (old.notes + " [replaced by a newer booking]").strip()
             self.repo.save_booking(old)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import itertools
@@ -21,7 +22,7 @@ from app.resort.flow import BookingBot
 from app.resort.i18n import S, detect_script, t
 from app.resort.models import Booking, RateRule
 from owner_settings import Property, RoomType
-from app.resort.payments import MockPayments, PaymentError, parse_event, verify_webhook_signature
+from app.resort.payments import MockPayments, PaymentError
 from app.resort.services import ResortServices
 from app.whatsapp.client import WhatsAppClient, WhatsAppError
 from app.whatsapp.parse import InboundMessage, parse_echoes, parse_webhook
@@ -982,29 +983,35 @@ def test_paid_after_expiry_with_rooms_gone_needs_refund(world):
     assert w.repo.get_booking(b.id).status == "expired" and "REFUND" in w.wa.texts(STAFF)[-1]
 
 
-def _signed(body: bytes, secret: str) -> str:
-    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+def _cashfree_headers(body: bytes, secret: str, timestamp: str = "1767225600") -> dict[str, str]:
+    digest = hmac.new(secret.encode(), timestamp.encode() + body, hashlib.sha256).digest()
+    return {"x-webhook-timestamp": timestamp, "x-webhook-signature": base64.b64encode(digest).decode(),
+            "content-type": "application/json"}
 
 
-def test_razorpay_webhook_signature_and_paid(world):
+def test_cashfree_webhook_signature_and_paid(world, monkeypatch):
+    monkeypatch.setenv("CASHFREE_SECRET_KEY", "cf-test-secret-not-real")
     w = world
     hold(w, rooms=1)
     b = w.repo.list_bookings(phone=GUEST)[0]
+    link_id = f"{b.id}-a1b2c3"  # the link id as create_payment_link makes it: booking id + random suffix
+    b.payment_link_id = link_id
+    w.repo.save_booking(b)
     services = ResortServices(w.bot.config, w.repo, w.wa, w.pay, w.clock, None, _llm=w.llm)
     app = FastAPI()
     app.state.resort = services
     app.include_router(web.router)
     client = TestClient(app)
-    payload = {"event": "payment_link.paid", "payload": {
-        "payment_link": {"entity": {"id": b.payment_link_id, "reference_id": b.id}},
-        "payment": {"entity": {"id": "pay_9", "amount": 400000}}}}
+    payload = {"type": "PAYMENT_LINK_EVENT", "version": 1, "data": {
+        "link_id": link_id, "link_status": "PAID", "link_amount_paid": "4000.00",
+        "order": {"transaction_id": 9, "transaction_status": "SUCCESS"}}}
     body = json.dumps(payload).encode()
-    assert client.post("/resort/razorpay/webhook", content=body, headers={"x-razorpay-signature": "bad"}).status_code == 400
-    ok = client.post("/resort/razorpay/webhook", content=body, headers={"x-razorpay-signature": _signed(body, "whsec")})
+    bad = _cashfree_headers(body, "not-the-secret")
+    assert client.post("/resort/cashfree/webhook", content=body, headers=bad).status_code == 401
+    assert w.repo.get_booking(b.id).status == "hold"  # an event with a wrong signature never marks a booking paid
+    ok = client.post("/resort/cashfree/webhook", content=body, headers=_cashfree_headers(body, "cf-test-secret-not-real"))
     assert ok.status_code == 200
     assert w.repo.get_booking(b.id).status == "paid"
-    assert verify_webhook_signature(body, _signed(body, "whsec"), "whsec")
-    assert parse_event(payload).kind == "paid"
 
 
 def test_meta_webhook_verify_and_signature(world, monkeypatch):
