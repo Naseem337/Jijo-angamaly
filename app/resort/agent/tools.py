@@ -1340,6 +1340,8 @@ class AgentTools:
             q = packages.quote(doc, prop, pkg, stay, adults, bbq_kg)
         except packages.PackageError as exc:
             enq.package_confirmed = False
+            from app.resort.agent import alerts  # technical: the developer gets the exact error
+            alerts.dev_alert(bot, exc)
             package_booking.alert(bot, prop, f"Package price or stock not configured: {exc}")
             return done(False, {**facts, "problem": "this package cannot be priced or held yet", "team_alerted": True},
                         "Tell the guest in their language that the team will confirm the price and the availability with "
@@ -1454,7 +1456,9 @@ class AgentTools:
             package_booking.alert(bot, prop, "A duplicate package booking for the same guest and dates was refused.")
             return self._result(False, {"problem": "an open booking for these dates exists", "team_alerted": True}, start,
                                 enq, "Tell the guest the team will confirm their booking shortly; quote no link.")
-        except PaymentError:  # includes "Razorpay is not configured": no booking row was made, no link is quoted
+        except PaymentError as exc:  # includes "Cashfree is not configured": no booking row was made, no link is quoted
+            from app.resort.agent import alerts  # technical: the developer gets the exact error
+            alerts.dev_alert(bot, exc)
             package_booking.alert(bot, prop, "A package payment link could not be created.")
             return self._result(False, {"problem": "the payment link could not be created", "team_alerted": True}, start,
                                 enq, "Tell the guest the team will send the payment link shortly; no link is quoted.")
@@ -2114,6 +2118,8 @@ class AgentTools:
             status = bot.payments.link_status(old.payment_link_id)
         except PaymentError as exc:
             log.error("Expired link: the payment status of %s could not be checked: %s", old.id, exc)
+            from app.resort.agent import alerts  # technical: the developer gets the exact error
+            alerts.dev_alert(bot, exc)
             self.out.staff("staff:alert", f"Expired payment link {old.payment_link_id} of booking {old.id}: its status "
                            f"could not be checked in Cashfree ({exc}). Guest asked to be re-linked; please check it.",
                            bot.staff_numbers(old.property_id))
@@ -2137,6 +2143,8 @@ class AgentTools:
                 int((now + max(hold, timedelta(minutes=16))).timestamp()))
         except PaymentError as exc:
             log.error("Expired link: a new link for %s could not be made: %s", old.id, exc)
+            from app.resort.agent import alerts  # technical: the developer gets the exact error
+            alerts.dev_alert(bot, exc)
             self.out.staff("staff:alert", f"Expired payment link of booking {old.id}: a new Cashfree link could not be "
                            f"made ({exc}). The guest was told to contact the team; please send the payment.",
                            bot.staff_numbers(old.property_id))
@@ -2149,6 +2157,8 @@ class AgentTools:
                 bot.payments.cancel_link(link.id)
             except PaymentError as exc:
                 log.warning("Could not close the unused link for %s: %s", old.id, exc)
+                from app.resort.agent import alerts  # technical: the developer gets the exact error
+                alerts.dev_alert(bot, exc)
             enq.checked, enq.link_open = None, False
             enq.save(repo, self.phone)
             return self._result(False, {"available": False, "problem": "those rooms are no longer free"}, start, enq,
@@ -2163,6 +2173,8 @@ class AgentTools:
                 bot.payments.cancel_link(old_link)  # closed so it can never be paid at the same amount twice
             except PaymentError as exc:
                 log.warning("Could not close the expired link of %s: %s", old.id, exc)
+                from app.resort.agent import alerts  # technical: the developer gets the exact error
+                alerts.dev_alert(bot, exc)
                 self.out.staff("staff:alert", f"Expired payment link {old_link} of booking {old.id} could not be closed "
                                f"({exc}). Close it in Cashfree: it can still be paid at the old amount.",
                                bot.staff_numbers(old.property_id))

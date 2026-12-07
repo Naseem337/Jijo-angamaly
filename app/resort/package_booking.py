@@ -312,11 +312,11 @@ def handle_event(bot: Any, event: Any, now: datetime) -> str:
                 pb["history"].append(f"link {event.kind}: hold released")
                 bot.repo.save_package_booking(pb)
             return f"link {event.kind}"
-    except LeaseBusy:  # never dropped silently: the team is told to check it in Razorpay
-        known = bot.repo.get_package_booking(event.booking_id)
-        alert(bot, known["property_id"] if known else "", f"A Razorpay {event.kind} event for package booking "
-              f"{event.booking_id} could not be processed (busy). Check it in Razorpay.", event.booking_id)
-        return "busy: staff told"
+    except LeaseBusy:  # never dropped silently: the developer is told to check it in Cashfree
+        from app.resort.agent import alerts  # technical: the developer channel
+        alerts.dev_alert(bot, f"A Cashfree {event.kind} event for package booking {event.booking_id} could not be "
+                              "processed (lease busy). Check it in Cashfree.")
+        return "busy: developer told"
 
 
 # ----------------------------------------------------------------------------- holds, cancel
@@ -362,8 +362,9 @@ def _defer_release(bot: Any, pb: dict[str, Any], reason: str, now: datetime) -> 
     pb["history"].append(f"{now:%d %b %H:%M} release deferred: {reason}")
     pb["updated_at"] = now.isoformat()
     bot.repo.save_package_booking(pb)
-    alert(bot, pb["property_id"], f"Package booking {pb['id']}: its hold cannot be released because {reason}. The units stay "
-                                  f"held until the payment link is checked in Razorpay.", pb["id"])
+    from app.resort.agent import alerts  # technical: the developer gets the exact reason
+    alerts.dev_alert(bot, f"Package booking {pb['id']}: its hold cannot be released because {reason}. The units stay "
+                          "held until the payment link is checked in Cashfree.")
 
 
 def cancel(bot: Any, pb_id: str, now: datetime) -> str:
