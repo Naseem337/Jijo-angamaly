@@ -594,7 +594,7 @@ def step_line(bot: Any, phone: str, lang: str) -> str:
     if step == "ask_contact":
         return t("ask_contact", lang)
     if step == "pay":
-        return t("pay_nudge", lang)
+        return t("pay_nudge", "en")  # payment messages are always English (owner, 2026-12-07)
     return ""
 
 

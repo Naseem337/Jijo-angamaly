@@ -281,10 +281,13 @@ def test_check_payment_paid_runs_the_confirmation_flow_through_the_outbox(world)
     b = w.repo.list_bookings(phone=GUEST)[0]
     w.pay.paid_links[b.payment_link_id] = "pay_1"
     w.bot._pay_checked = {}
+    prop = w.repo.get_property(w.p1.id)  # the confirmation template needs the property's meal plan
+    prop.meal_plan = "Stay Only"
+    w.repo.save_property(prop)
     result, texts, _ = run(w, "check_payment", live=True)
     assert result["ok"] and result["facts"] == {"paid": True} and result["next_step"] == "done"
-    assert result["sent"][:3] == ["confirmed", "policies", "staff:alert"]
-    assert "Following are the glimpse of your booking" in texts["confirmed"] and "Booking Confirmed" in texts["confirmed"]
+    assert result["sent"][:3] == ["glimpse", "policies", "staff:alert"]
+    assert "Following are the glimpse of your booking" in texts["glimpse"] and "Booking Confirmed" in texts["glimpse"]
     assert w.repo.get_booking(b.id).status == "paid"
     assert "Booking Confirmed" in w.wa.texts(GUEST)[0] and w.wa.texts(GUEST)[1] == "Free cancellation 7 days before."
     assert Enquiry.load(w.repo, GUEST).paid

@@ -1,7 +1,7 @@
 """Cancelling a booking and recording refunds.
 
-The refund itself is money the resort hands back by hand (cash, UPI, bank transfer, or a Razorpay refund done in
-Razorpay's own dashboard): this module only records it, so the folio and the collection report stay right.
+The refund itself is money the resort hands back by hand (cash, UPI, bank transfer, or a Cashfree refund done in
+Cashfree's own dashboard): this module only records it, so the folio and the collection report stay right.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from app.resort.db import ResortRepo
 from app.resort.models import Booking, Property, Refund
 
 REFUND_METHODS = {"cash": "Cash", "upi": "UPI", "bank_transfer": "Bank transfer",
-                  "online": "Online (refunded in Razorpay)"}
+                  "online": "Online (refunded in Cashfree)"}
 NEEDS_REF = ("upi", "bank_transfer")
 
 

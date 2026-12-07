@@ -15,7 +15,7 @@ from app.resort.agent.tools import AgentTools
 from app.resort.db import SoldOut
 from app.resort.models import PER_PERSON, ChatMessage
 from app.resort.payments import PaymentEvent
-from razorpay_fake import FakeRazorpay
+from cashfree_fake import FakeCashfree
 from test_bot import GUEST, world  # noqa: F401  (fixture)
 
 CI, CO = date(2026, 11, 10), date(2026, 11, 12)  # 2 nights
@@ -197,7 +197,7 @@ def test_a_normal_package_booking_overlap_and_expired_hold_release_its_units(wor
 def test_the_mock_payment_link_is_tied_to_the_booking_and_a_verified_payment_confirms_it_once(world):
     w = world
     setup(w)
-    fake = FakeRazorpay()
+    fake = FakeCashfree()
     w.bot.payments = fake.provider()  # the real client, against the fake API: no mock link
     now = w.clock.now()
     pb = package_booking.start_payment(w.bot, prop(w), book(w, "A-Frame", ONE_NIGHT, adults=3), now)  # 3 x 2,000 = 6,000

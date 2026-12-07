@@ -213,7 +213,7 @@ def sweep(now=None, services: ResortServices | None = None) -> dict[str, int]:
 
 
 def agent_sweep(bot, now=None) -> dict[str, int]:
-    """BookingBot.sweep() for the agent: payments found, ONE reminder before the hold ends, the Razorpay link cancelled
+    """BookingBot.sweep() for the agent: payments found, ONE reminder before the hold ends, the Cashfree link cancelled
     when our hold ends (9 min; the link itself lives at least 15), then the rooms released."""
     now = now or bot.clock.now()
     found = bot.check_payments()
@@ -253,7 +253,7 @@ def _link_holds(bot, now) -> list:
 
 
 def close_due_links(bot, now) -> int:
-    """Our hold ended (9 min) but Razorpay's link lives at least 15 min: the link is cancelled through the Razorpay API
+    """Our hold ended (9 min) but Cashfree's link lives at least 15 min: the link is cancelled through the Cashfree API
     before the rooms are released, so it can no longer be paid."""
     closed = 0
     for b in _link_holds(bot, now):

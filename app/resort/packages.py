@@ -472,6 +472,15 @@ def _days(n: int) -> str:
     return f"{n} {'Night' if n == 1 else 'Nights'} / {n + 1} Days"
 
 
+def _title(pkg: dict[str, Any]) -> str:
+    """The package's heading: its name, with the duration added only when the owner's name does not already say it
+    (e.g. 'Kanthalloor 2 Nights / 3 Days' must not become '... (2 Nights / 3 Days)')."""
+    name = str(pkg["name"])
+    if re.search(r"\d+\s*(nights?|days?)\b", name, re.IGNORECASE):
+        return f"*{name}*"
+    return f"*{name}* ({_days(pkg['nights'])})"
+
+
 def _block(lines: list[str], title: str, items: list[str]) -> None:
     if items:
         lines += ["", f"*{title}*"] + [f"- {x}" for x in items]
@@ -479,7 +488,7 @@ def _block(lines: list[str], title: str, items: list[str]) -> None:
 
 def package_text(pkg: dict[str, Any]) -> str:
     """What the guest reads about a package: description, itinerary, food and inclusions (the owner's own words)."""
-    lines = [f"*{pkg['name']}* ({_days(pkg['nights'])})", "", pkg["description"]]
+    lines = [_title(pkg), "", pkg["description"]]
     if pkg["itinerary"]:
         lines += ["", "*Itinerary*"]
         for n, day in enumerate(pkg["itinerary"], 1):
@@ -508,7 +517,7 @@ def strip_rate_lines(text: str) -> str:
 def header_text(pkg: dict[str, Any]) -> str:
     """Package header and inclusions block (flow step 6a): the owner's words as stored, no itinerary and no food, and no
     rate lines (the rates are sent by the price answer, from their own fields)."""
-    lines = [f"*{pkg['name']}* ({_days(pkg['nights'])})", "", strip_rate_lines(pkg["description"])]
+    lines = [_title(pkg), "", strip_rate_lines(pkg["description"])]
     _block(lines, "Included", pkg["inclusions"])
     _block(lines, "Not included", pkg["exclusions"])
     _block(lines, "Conditions", pkg["conditions"])

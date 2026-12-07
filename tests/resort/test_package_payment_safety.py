@@ -1,6 +1,6 @@
 """Kanthalloor package payments and inventory: the ten safety rules from the production-readiness review.
 
-Razorpay is the real RazorpayPayments client against razorpay_fake.FakeRazorpay (no network, no keys, no money).
+Cashfree is the real CashfreePayments client against cashfree_fake.FakeCashfree (no network, no keys, no money).
 Concurrency tests open a second database connection on the same file, which is how a second process sees the database.
 """
 
@@ -23,7 +23,7 @@ from app.resort.config import load_resort_config
 from app.resort.db import ResortRepo, SoldOut
 from app.resort.flow import BookingBot
 from app.resort.payments import PaymentEvent
-from razorpay_fake import FakeRazorpay
+from cashfree_fake import FakeCashfree
 from test_bot import GUEST, STAFF, world  # noqa: F401  (fixture)
 from test_kanthalloor_packages import CI, CO, book, call, prop, setup
 
@@ -48,25 +48,25 @@ def with_staff(w) -> None:
     w.repo.save_property(replace(prop(w), staff_numbers=[STAFF]))
 
 
-def with_real_razorpay(w, delay: float = 0.0) -> FakeRazorpay:
+def with_real_cashfree(w, delay: float = 0.0) -> FakeCashfree:
     setup(w)
-    fake = FakeRazorpay(delay)
+    fake = FakeCashfree(delay)
     w.bot.payments = fake.provider()
     return fake
 
 
-def with_real_railway(w, delay: float = 0.0) -> FakeRazorpay:
+def with_real_railway(w, delay: float = 0.0) -> FakeCashfree:
     """Kanthalloor set up with the real provider client and NO staff number on the property."""
-    return with_real_razorpay(w, delay)
+    return with_real_cashfree(w, delay)
 
 
-def with_real_railway_and_staff(w, delay: float = 0.0) -> FakeRazorpay:
-    fake = with_real_razorpay(w, delay)
+def with_real_railway_and_staff(w, delay: float = 0.0) -> FakeCashfree:
+    fake = with_real_cashfree(w, delay)
     with_staff(w)
     return fake
 
 
-def open_booking(w, fake: FakeRazorpay):
+def open_booking(w, fake: FakeCashfree):
     """An unpaid booking with its link, as after the guest's first 'yes'."""
     pb = package_booking.start_payment(w.bot, prop(w), book(w, "Tent"), w.clock.now())
     return pb, pb["payment_link_id"]
@@ -79,7 +79,7 @@ def expire(w, pb_id: str) -> None:
     w.repo.save_package_booking(pb)
 
 
-def second_process(w, fake: FakeRazorpay):
+def second_process(w, fake: FakeCashfree):
     """Another process: its own bot and its own database connection to the same file."""
     path = w.repo._db.execute("PRAGMA database_list").fetchone()["file"]
     repo = ResortRepo(path)

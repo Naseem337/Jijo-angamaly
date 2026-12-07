@@ -10,7 +10,7 @@ log = logging.getLogger(__name__)
 
 
 def resend_payment_link(booking: Booking, discount: int = 0, by: str = "", advance: int = 0) -> str | None:
-    """Make a fresh Razorpay link (after an optional owner discount) and send it to the guest.
+    """Make a fresh Cashfree link (after an optional owner discount) and send it to the guest.
     Returns an error text, or None on success."""
     if not _whatsapp_ready():
         return "WhatsApp is not connected yet"

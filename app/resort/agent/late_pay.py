@@ -1,6 +1,6 @@
-"""Payments that arrive after our hold ended (owner, 2026-11-27: the hold is 9 minutes, Razorpay links live at least 15).
+"""Payments that arrive after our hold ended (owner, 2026-11-27: the hold is 9 minutes, Cashfree links live at least 15).
 
-The sweep closes the link at 9 minutes, but a payment already started on Razorpay's page can still go through. Then
+The sweep closes the link at 9 minutes, but a payment already started on Cashfree's page can still go through. Then
 the rooms are checked again: still free -> confirmed as normal (bot.mark_paid). Taken by someone else -> NOT confirmed:
 the team is alerted (refund or rebook) and the guest gets the one allowed promise, that the team will contact them.
 The old flow.py is not changed; the webhook and check_payment call this in agent mode.
@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+
+from app.resort.agent import alerts, glimpse
+from app.resort.agent.outbox import Outbox
 
 log = logging.getLogger(__name__)
 
@@ -40,8 +43,35 @@ def mark_paid(bot: Any, *, booking_id: str = "", link_id: str = "", payment_id: 
         return "unknown"
     if b.status in ("expired", "cancelled") and rooms_gone(bot, b):
         return _late(bot, b, payment_id, out)
-    outcome = bot.mark_paid(booking_id=b.id, link_id=link_id, payment_id=payment_id, out=out)
+    rec = Outbox(b.guest_phone)  # the old flow's texts and staff alerts are collected here first, then sent or handed over
+    outcome = bot.mark_paid(booking_id=b.id, link_id=link_id, payment_id=payment_id, out=rec)
+    if outcome == "paid":  # once per payment: the booking confirmation replaces the old 'confirmed' text
+        _confirmation(bot, rec, b.id)
+    _deliver(bot, rec, out, b)
     return "late_rooms_gone" if outcome == "refund_needed" else outcome
+
+
+def _confirmation(bot: Any, rec: Outbox, booking_id: str) -> None:
+    rec.queue = [i for i in rec.queue if not (i.kind == "text" and i.key == "confirmed")]
+    b = bot.repo.get_booking(booking_id)
+    rec.prepend_text("glimpse", glimpse.text_or_failure(bot, booking_id, lambda: glimpse.room_text(bot, b)))
+
+
+def _deliver(bot: Any, rec: Outbox, out: Any, b: Any) -> None:
+    """With a turn's outbox the items go into it (sent with the turn). Without one (the payment webhook) they are sent now.
+    A text that cannot be sent is never silent: the team is told to message the guest."""
+    if out is not None:
+        out.queue.extend(rec.queue)
+        return
+    for item in rec.queue:
+        if item.kind == "text":
+            try:
+                bot.wa.send_text(b.guest_phone, item.text)
+            except Exception:
+                log.exception("Could not send the %s text to %s", item.key, b.guest_phone[-4:])
+                alerts.dev_alert(bot, f"Booking {b.id} is paid, but the text '{item.key}' could not be sent to the guest.")
+        elif item.kind == "staff":
+            bot.alert_staff(item.text, b.property_id)
 
 
 def _late(bot: Any, b: Any, payment_id: str, out: Any) -> str:

@@ -130,7 +130,7 @@ class Booking:
     payment_link_id: str = ""
     payment_link_url: str = ""
     razorpay_payment_id: str = ""
-    payment_method: str = ""  # online (Razorpay) | cash | upi | card | bank_transfer
+    payment_method: str = ""  # online (Cashfree) | cash | upi | card | bank_transfer
     payment_ref: str = ""  # transaction / receipt / UTR number
     amount_paid: int = 0  # rupees actually received so far
     payment_note: str = ""

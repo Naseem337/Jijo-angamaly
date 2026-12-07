@@ -1,7 +1,7 @@
 """Kanthalloor package bookings: from the guest's approval to a verified payment.
 
 Amounts come only from packages.quote (the saved configuration). Units come only from db.reserve_package, which holds
-them in one transaction. Payment uses the real Razorpay client only (require_provider): the link carries the package
+them in one transaction. Payment uses the real Cashfree client only (require_provider): the link carries the package
 booking id, and a booking is confirmed only by a signed provider event (handle_event) or a verified provider status
 check, never by a guest message.
 
@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.resort import packages
+from app.resort.agent import glimpse
 from app.resort.db import DuplicatePackageBooking, LeaseBusy, SoldOut
 from app.resort.payments import CashfreePayments, PaymentError
 
@@ -28,9 +29,9 @@ PREFIX = "PB"
 PAID_MESSAGE = ("Payment received. Your package booking {id} is confirmed for {check_in} to {check_out}. "
                 "Balance at check-in: {balance}.")
 LEASE_WAIT_S = 15.0  # how long a request waits for another request on the same booking or guest (technical, not business)
-OPEN_LINK = "created"  # Razorpay's status of a link nobody has paid yet
-CLOSED_LINKS = ("expired", "cancelled")  # Razorpay's statuses of a link that can no longer be paid
-# Razorpay's API refuses a link that expires sooner than this (its documented minimum; not verified against the live API
+OPEN_LINK = "created"  # Cashfree's status of a link nobody has paid yet
+CLOSED_LINKS = ("expired", "cancelled")  # Cashfree's statuses of a link that can no longer be paid
+# Cashfree's API refuses a link that expires sooner than this (its documented minimum; not verified against the live API
 # here). The owner's link time is enforced by this application: the hold ends, and the link is closed, at that time.
 RAZORPAY_MIN_EXPIRY_MINUTES = 15
 
@@ -146,10 +147,10 @@ def create(bot: Any, prop: Any, pkg: dict[str, Any], stay: dict[str, Any], *, ph
 
 
 def start_payment(bot: Any, prop: Any, pb: dict[str, Any], now: datetime) -> dict[str, Any]:
-    """A Razorpay link for the advance, tied to this booking. A failed link releases the units (status 'failed')."""
+    """A Cashfree link for the advance, tied to this booking. A failed link releases the units (status 'failed')."""
     require_provider(bot)
     link_for = max(timedelta(minutes=_snapshot_minutes(pb)), timedelta(minutes=RAZORPAY_MIN_EXPIRY_MINUTES))
-    expire_by = int((now + link_for).timestamp())  # the hold ends at the saved minutes; Razorpay's own expiry is no sooner
+    expire_by = int((now + link_for).timestamp())  # the hold ends at the saved minutes; Cashfree's own expiry is no sooner
     description = (f"{prop.name}: {pb['package_name']} ({pb['stay_name']}), "
                    f"{date.fromisoformat(pb['check_in']):%d %b} to {date.fromisoformat(pb['check_out']):%d %b}")
     bot.repo.guard()  # a lost lease makes no link
@@ -192,7 +193,7 @@ def confirm(bot: Any, prop: Any, pkg: dict[str, Any], stay: dict[str, Any], *, p
 def renew(bot: Any, prop: Any, pb: dict[str, Any], now: datetime) -> dict[str, Any]:
     """An unpaid booking whose link ran out: the SAME booking gets a fresh hold and a new link, but only after the old link
     is verified: checked unpaid (or already closed), then closed and confirmed closed. Any failure stops (RenewalBlocked),
-    alerts the team and changes nothing. A paid link confirms the booking with the amount Razorpay reports. A live hold
+    alerts the team and changes nothing. A paid link confirms the booking with the amount Cashfree reports. A live hold
     whose link is still open keeps that link."""
     require_provider(bot)
     with _booking_lease(bot, pb["id"]):
@@ -205,7 +206,7 @@ def _block(bot: Any, pb: dict[str, Any], reason: str, now: datetime) -> RenewalB
     pb["updated_at"] = now.isoformat()
     bot.repo.save_package_booking(pb)
     alert(bot, pb["property_id"], f"Package booking {pb['id']} (guest {pb.get('guest_name') or 'unnamed'}): renewal "
-                                  f"stopped because {reason}. No new payment link was sent. Check Razorpay before the "
+                                  f"stopped because {reason}. No new payment link was sent. Check Cashfree before the "
                                   f"guest pays.", pb["id"])
     return RenewalBlocked(reason)
 
@@ -216,7 +217,7 @@ def _renew_locked(bot: Any, prop: Any, pb: dict[str, Any], now: datetime) -> dic
         try:
             status = bot.payments.link_status(old)
         except PaymentError as exc:
-            raise _block(bot, pb, f"Razorpay could not be checked for link {old} ({exc})", now) from exc
+            raise _block(bot, pb, f"Cashfree could not be checked for link {old} ({exc})", now) from exc
         if status.get("paid"):
             outcome = mark_paid(bot, pb["id"], old, str(status.get("payment_id", "")),
                                 int(status.get("amount_paid") or 0), now)
@@ -258,7 +259,7 @@ def mark_paid(bot: Any, booking_id: str, link_id: str, payment_id: str, amount: 
     if amount != pb["advance"]:
         log.error("Package %s: paid %s but the advance is %s; not confirmed", booking_id, amount, pb["advance"])
         alert(bot, pb["property_id"], f"Package booking {booking_id}: a payment of {amount:,} does not match the advance "
-                                      f"{pb['advance']:,}. Nothing was confirmed; check it in Razorpay.", booking_id)
+                                      f"{pb['advance']:,}. Nothing was confirmed; check it in Cashfree.", booking_id)
         return "amount mismatch"
     late_conflict = False
     if pb["status"] != "hold":  # the hold ran out before the money came: take the same units again if still free
@@ -277,8 +278,10 @@ def mark_paid(bot: Any, booking_id: str, link_id: str, payment_id: str, amount: 
         alert(bot, pb["property_id"], f"Package booking {booking_id} is paid, but its units were taken after the hold ran "
                                       f"out. Call the guest.", booking_id)
     else:
-        _send(bot, pb["phone"], PAID_MESSAGE.format(id=booking_id, check_in=pb["check_in"], check_out=pb["check_out"],
-                                                    balance=f"{pb['balance']:,}"))
+        text = glimpse.text_or_failure(bot, booking_id, lambda: glimpse.package_text(bot, pb))  # once: only on the first payment
+        if not _send(bot, pb["phone"], text):
+            alert(bot, pb["property_id"], f"Package booking {booking_id} is PAID, but the confirmation could not be sent "
+                                          f"to the guest. Message them yourself.", booking_id)
     return "paid"
 
 
@@ -289,12 +292,12 @@ def _manual(bot: Any, pb: dict[str, Any], payment_id: str, amount: int, now: dat
     bot.repo.save_package_booking(pb)
     log.error("Package %s: payment %s of %s not confirmed (%s)", pb["id"], payment_id, amount, reason)
     alert(bot, pb["property_id"], f"Package booking {pb['id']}: a payment of {amount:,} (payment {payment_id or 'unknown'}) "
-                                  f"was NOT confirmed because {reason}. Check it in Razorpay and resolve it by hand.", pb["id"])
+                                  f"was NOT confirmed because {reason}. Check it in Cashfree and resolve it by hand.", pb["id"])
     return "needs manual resolution"
 
 
 def handle_event(bot: Any, event: Any, now: datetime) -> str:
-    """A signed Razorpay event for a package booking, under the booking's lease. paid confirms (idempotent); failed keeps
+    """A signed Cashfree event for a package booking, under the booking's lease. paid confirms (idempotent); failed keeps
     the hold; expired / cancelled ends the hold of that link. If the lease cannot be had, the team is told."""
     try:
         with _booking_lease(bot, event.booking_id):
@@ -323,8 +326,8 @@ def handle_event(bot: Any, event: Any, now: datetime) -> str:
 
 def release_holds(bot: Any, now: datetime) -> int:
     """Holds whose time ran out. Units are released only once the link is resolved: a payment found is confirmed
-    (mark_paid); an open link is closed and Razorpay's closure confirmed; only then the booking becomes 'expired'
-    (renewable). If Razorpay cannot be asked or the close is not confirmed, the hold stays and the team is told once.
+    (mark_paid); an open link is closed and Cashfree's closure confirmed; only then the booking becomes 'expired'
+    (renewable). If Cashfree cannot be asked or the close is not confirmed, the hold stays and the team is told once.
     Each booking is worked on under its own lease; a busy booking is left for the next sweep."""
     released = 0
     for booking_id in bot.repo.package_holds_due(now):
@@ -390,8 +393,11 @@ def cancel(bot: Any, pb_id: str, now: datetime) -> str:
         return "cancelled"
 
 
-def _send(bot: Any, phone: str, text: str) -> None:
+def _send(bot: Any, phone: str, text: str) -> bool:
+    """True when the text went out. A failure never undoes a confirmed payment, but the caller tells the team."""
     try:
         bot.wa.send_text(phone, text)
-    except Exception:  # a failed message never undoes a confirmed payment
+        return True
+    except Exception:
         log.exception("Could not send the package message")
+        return False

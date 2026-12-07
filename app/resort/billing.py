@@ -182,7 +182,7 @@ def collections(bookings: list[Booking], refunds: list[Refund], start: date, end
                 continue
             day = at.astimezone(IST).date()
             if start <= day <= end:
-                staff = p.by or ("Razorpay (automatic)" if p.method == "online" else "—")
+                staff = p.by or ("Cashfree (automatic)" if p.method == "online" else "—")
                 add(day, p.method, staff, p.amount)
                 out.collected += p.amount
                 out.rows.append({"at": at, "kind": "payment", "booking": b.id, "guest": b.guest_name or b.guest_phone,

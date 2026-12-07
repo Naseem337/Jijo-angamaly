@@ -1,6 +1,6 @@
 """Payment-link expiry, per-category advance, and lease heartbeat/ownership: ten focused tests.
 
-Razorpay is the real RazorpayPayments client against razorpay_fake.FakeRazorpay (no network, no keys, no money).
+Cashfree is the real CashfreePayments client against cashfree_fake.FakeCashfree (no network, no keys, no money).
 """
 
 from __future__ import annotations
@@ -16,14 +16,14 @@ from app.resort.availability import AdvanceNotConfigured
 from app.resort.db import LeaseLost, ResortRepo
 from app.resort.models import Booking
 from owner_settings import RoomType
-from razorpay_fake import FakeRazorpay
+from cashfree_fake import FakeCashfree
 from test_bot import GUEST, world  # noqa: F401  (fixture)
 from test_kanthalloor_packages import CI, CO, book, prop, setup
 
 
-def with_real_razorpay(w) -> FakeRazorpay:
+def with_real_cashfree(w) -> FakeCashfree:
     setup(w)  # Kanthalloor: advance 50 % saved, package link time 9 minutes saved
-    fake = FakeRazorpay()
+    fake = FakeCashfree()
     w.bot.payments = fake.provider()
     return fake
 
@@ -43,7 +43,7 @@ def expire(w, pb_id: str) -> None:
 
 def test_1_package_holds_and_links_end_after_the_saved_nine_minutes_and_a_later_change_does_not_move_them(world):
     w = world
-    fake = with_real_razorpay(w)
+    fake = with_real_cashfree(w)
     now = w.clock.now()
     pb, _ = open_booking(w)
     assert pb["link_minutes"] == 9
@@ -59,7 +59,7 @@ def test_1_package_holds_and_links_end_after_the_saved_nine_minutes_and_a_later_
 
 def test_2_an_expired_link_renews_the_same_booking_with_a_new_link_only_after_the_old_one_is_closed(world):
     w = world
-    fake = with_real_razorpay(w)
+    fake = with_real_cashfree(w)
     pb, old = open_booking(w)
     expire(w, pb["id"])
     renewed = package_booking.renew(w.bot, prop(w), w.repo.get_package_booking(pb["id"]), w.clock.now())
@@ -85,8 +85,8 @@ def test_3_an_uncertain_payment_status_or_link_closure_blocks_renewal_and_hands_
     assert w.repo.get_package_booking(pb["id"])["status"] == "expired"
 
 
-def with_real_railway_fake(w) -> FakeRazorpay:
-    return with_real_razorpay(w)
+def with_real_railway_fake(w) -> FakeCashfree:
+    return with_real_cashfree(w)
 
 
 # ----------------------------------------------------------------------------- 4-7. per-category advance
@@ -171,7 +171,7 @@ def test_9_a_stale_owner_cannot_modify_or_release_a_newer_lease(world):
 
 def test_10_a_lost_heartbeat_stops_every_unsafe_mutation(world):
     w = world
-    fake = with_real_razorpay(w)
+    fake = with_real_cashfree(w)
     pb = book(w, "Tent")  # made before the lease exists: a stored, unpaid hold with no link yet
     with w.repo.lease(f"pb:{pb['id']}", ttl_s=60, heartbeat_s=0.05) as held:
         w.repo._run("UPDATE package_leases SET token='someone-else' WHERE key=?", (f"pb:{pb['id']}",))  # another owner took it

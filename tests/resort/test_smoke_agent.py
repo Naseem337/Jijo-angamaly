@@ -651,8 +651,11 @@ def test_p16_the_hold_is_9_minutes():
 
 def test_i_paid_and_it_is_paid_confirms(world):
     book(world)
+    prop = world.repo.get_property(world.p1.id)  # the confirmation template needs the property's meal plan
+    prop.meal_plan = "Stay Only"
+    world.repo.save_property(prop)
     res, sent = pay_latest(world)
-    assert res["facts"]["paid"] is True and "confirmed" in keys(sent)
+    assert res["facts"]["paid"] is True and "glimpse" in keys(sent)
 
 
 def test_i_paid_but_it_is_not_paid(world):

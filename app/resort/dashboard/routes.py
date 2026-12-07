@@ -264,7 +264,7 @@ def bookings_csv(request: Request, auth: Auth = Depends(require_user)):
     writer = csv.writer(out)
     writer.writerow(["Booking", "Status", "Property", "Room type", "Guest", "Phone", "Check-in", "Check-out", "Nights",
                      "Rooms", "Adults", "Children", "Total", "Advance", "Payment method", "Payment reference",
-                     "Razorpay payment id", "Amount paid", "Balance", "Received by", "Paid at (IST)", "Created"])
+                     "Cashfree payment id", "Amount paid", "Balance", "Received by", "Paid at (IST)", "Created"])
     for b in _filtered_bookings(repo, auth, request.query_params):
         writer.writerow([b.id, b.status, _csv_cell(props[b.property_id].name if b.property_id in props else ""),
                          _csv_cell(rooms[b.room_type_id].name if b.room_type_id in rooms else ""),
@@ -434,7 +434,7 @@ def _source(b: Booking) -> str:
     if not b.paid_amount:
         return "Not paid yet"
     if b.payment_method == "online":
-        return "Online: Razorpay payment link (the guest paid on their phone)"
+        return "Online: Cashfree payment link (the guest paid on their phone)"
     if b.payment_method == "mixed":
         return "Several payments (see the history)"
     return f"Recorded by staff at the desk ({method_label(b.payment_method)})"

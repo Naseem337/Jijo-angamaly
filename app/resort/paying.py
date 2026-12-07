@@ -1,6 +1,6 @@
-"""Recording money received for a booking (Razorpay online, or cash / UPI / card / bank transfer at the desk).
+"""Recording money received for a booking (Cashfree online, or cash / UPI / card / bank transfer at the desk).
 
-One function so the Razorpay webhook and the dashboard fill the same fields the same way.
+One function so the Cashfree webhook and the dashboard fill the same fields the same way.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ METHODS = {  # key -> label shown in the dashboard
     "upi": "UPI",
     "card": "Card",
     "bank_transfer": "Bank transfer",
-    "online": "Online (Razorpay)",
+    "online": "Online (Cashfree)",
     "mixed": "Mixed",
 }
 DESK_METHODS = ("cash", "upi", "card", "bank_transfer")  # staff can record these
