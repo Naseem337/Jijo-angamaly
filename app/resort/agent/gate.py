@@ -87,7 +87,8 @@ def _crash_reply(bot: Any, phone: str, exc: Exception, before: Any, dry_run: boo
             if not last or (now - datetime.fromisoformat(last)).total_seconds() >= CRASH_ALERT_GAP_S:
                 st["crash_alert_at"] = now.isoformat()
                 bot.repo.set_state(phone, st)
-                bot.alert_staff(f"Bot error for {mask_phone(phone)}: {reason}", enq.place if enq else None)
+                from app.resort.agent import alerts  # technical: the developer gets the exact error, file and function
+                alerts.dev_alert(bot, exc)
     except Exception:
         log.exception("Crash alert failed for %s", mask_phone(phone))
     try:

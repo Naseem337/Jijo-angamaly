@@ -418,7 +418,7 @@ def run_turn(bot: Any, llm: Any, phone: str, text: str, outbox: Outbox, *, swipe
         result.outcome, result.error = "ai_down", f"{type(failure).__name__}: {failure}"
         if not outbox.spoke:
             outbox.text("ai_down", bot._owner_msg("ai_down", {"lang": lang, "form_place": enq.place}))
-        _alert_ai_down(bot, outbox, phone, text, enq)
+        _alert_ai_down(bot, outbox, failure)
     outbox.dedupe()  # never the same (or nearly the same) text twice in one turn
     drop_recent(bot, phone, outbox, link_asked="send_payment_link" in tools.ran)
     if failure is None and not outbox.spoke:  # truly empty twice: a fallback, logged with the reason
@@ -617,13 +617,14 @@ def drop_recent(bot: Any, phone: str, outbox: Outbox, *, link_asked: bool = Fals
     return gone
 
 
-def _alert_ai_down(bot: Any, outbox: Outbox, phone: str, text: str, enq: Enquiry) -> None:
-    """One alert for the team per outage (30 minutes), through the outbox. A dry run never uses up the slot."""
+def _alert_ai_down(bot: Any, outbox: Outbox, failure: Exception) -> None:
+    """A developer alert for the AI error (exact error, file, function), at most one per 30 minutes. Developer channel
+    only: the owner is not told about AI errors. A dry run never uses up the slot."""
+    from app.resort.agent import alerts
     now = bot.clock.now()
     last = getattr(bot, "_down_alerted", None)
     if last is not None and now - last < AI_DOWN_ALERT_GAP:
         return
     if not outbox.dry_run:
         bot._down_alerted = now
-    outbox.staff("staff:ai_down", f"Bot could not answer a message from {phone}: {text[:200]} (AI unavailable; further "
-                 "failures in the next 30 min are not alerted)", bot.staff_numbers(enq.place))
+    alerts.dev_alert(bot, failure, dry_run=outbox.dry_run)

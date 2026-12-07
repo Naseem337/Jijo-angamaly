@@ -139,9 +139,10 @@ def _reject_webhook(request: Request, reason: str) -> None:
     """A rejected Cashfree webhook: logged and one staff alert (the reason only, never a header value or a secret)."""
     log.warning("Rejected Cashfree webhook: %s", reason)
     try:
-        _services(request).bot.alert_staff(f"Cashfree webhook rejected: {reason}")
+        from app.resort.agent import alerts  # technical: the developer only (the reason, never a header or a secret)
+        alerts.dev_alert(_services(request).bot, f"Cashfree webhook rejected: {reason}")
     except Exception:
-        log.exception("Could not alert staff about a rejected Cashfree webhook")
+        log.exception("Could not alert the developer about a rejected Cashfree webhook")
     raise HTTPException(401, "unauthorized")
 
 
@@ -162,10 +163,11 @@ async def cashfree_webhook(request: Request, background: BackgroundTasks) -> dic
     except ValueError as exc:
         log.warning("Cashfree webhook body could not be read: %s", exc)
         try:
-            _services(request).bot.alert_staff("Cashfree webhook could not be read (malformed or unsupported format). "
-                                               "Nothing was marked paid. Check Cashfree's webhook log.")
+            from app.resort.agent import alerts  # technical: the developer only
+            alerts.dev_alert(_services(request).bot, "Cashfree webhook could not be read (malformed or unsupported "
+                                                     "format). Nothing was marked paid. Check Cashfree's webhook log.")
         except Exception:
-            log.exception("Could not alert staff about an unreadable Cashfree webhook")
+            log.exception("Could not alert the developer about an unreadable Cashfree webhook")
         raise HTTPException(400, "unreadable webhook body") from exc
     if event is None:
         return {"status": "ignored"}
@@ -177,7 +179,8 @@ async def cashfree_webhook(request: Request, background: BackgroundTasks) -> dic
             await run_in_threadpool(handle_payment_event, services, event)
         except Exception as exc:
             log.exception("Package payment event %s not processed; Cashfree will retry", event.kind)
-            services.bot.alert_staff(f"Cashfree {event.kind} for {event.booking_id} not processed: {type(exc).__name__}")
+            from app.resort.agent import alerts  # technical: the developer only; Cashfree retries the event
+            alerts.dev_alert(services.bot, exc)
             raise HTTPException(500, "not processed, retry") from exc
         return {"status": "ok"}
 
@@ -188,7 +191,8 @@ async def cashfree_webhook(request: Request, background: BackgroundTasks) -> dic
                      handle_payment_event(services, event))
         except Exception as exc:
             log.exception("Cashfree event %s failed", event.kind)
-            services.bot.alert_staff(f"Cashfree {event.kind} for {event.booking_id} failed: {type(exc).__name__}")
+            from app.resort.agent import alerts  # technical: the developer only
+            alerts.dev_alert(services.bot, exc)
 
     background.add_task(run)
     return {"status": "ok"}
@@ -260,6 +264,11 @@ def close_due_links(bot, now) -> int:
             closed += 1
         except Exception as exc:  # the rooms are still released; a late payment is re-checked (agent/late_pay.py)
             log.warning("Could not cancel the payment link of %s: %s", b.id, exc)
+            alerted = bot.__dict__.setdefault("_cancel_alerted", set())  # technical: the developer, once per booking
+            if b.id not in alerted:
+                alerted.add(b.id)
+                from app.resort.agent import alerts
+                alerts.dev_alert(bot, exc)
     return closed
 
 
@@ -294,8 +303,13 @@ def start_sweeper(services: ResortServices, every_seconds: int = 15) -> Callable
                 result = sweep(services=services)
                 if result["expired"] or result["reminded"]:
                     log.info("Resort sweep: %s", result)
-            except Exception:
+            except Exception as exc:
                 log.exception("Resort sweep crashed")
+                try:
+                    from app.resort.agent import alerts  # technical: the developer only
+                    alerts.dev_alert(services.bot, exc)
+                except Exception:
+                    log.exception("Could not alert the developer about a sweep crash")
 
     threading.Thread(target=loop, name="resort-sweep", daemon=True).start()
     return stop.set
