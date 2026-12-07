@@ -7,22 +7,17 @@
 <span class="row-tools"><button type="button" class="icon-btn" data-act="up" title="Move up" aria-label="Move up">{{ icon('up') }}</button><button type="button" class="icon-btn" data-act="down" title="Move down" aria-label="Move down">{{ icon('down') }}</button><button type="button" class="icon-btn danger" data-act="remove" title="Remove" aria-label="Remove">{{ icon('trash') }}</button></span>
 {%- endmacro %}
 {% macro photo_row(prefix, tk, ph) -%}
-<div class="photo">
+<div class="photo" draggable="true" title="Drag to change the order">
   <input type="hidden" class="pos" data-field name="{{ prefix }}[photos][{{ tk }}][pos]" value="0">
   <img class="photo-img" src="{{ ph.ref }}" alt=""{% if not ph.ref %} hidden{% endif %}>
   <input type="hidden" class="photo-ref" data-field name="{{ prefix }}[photos][{{ tk }}][ref]" value="{{ ph.ref }}">
-  <div class="photo-body">
-    <input class="photo-caption" data-field name="{{ prefix }}[photos][{{ tk }}][caption]" value="{{ ph.caption }}" maxlength="200" placeholder="Caption" aria-label="Photo caption">
-    <div class="photo-tools">
-      <label class="btn small file-btn">Replace image<input type="file" accept="image/jpeg,image/png" class="photo-file"></label>
-      {{ row_tools() }}
-    </div>
-  </div>
+  <div class="photo-tools"><button type="button" class="icon-btn danger" data-act="remove" title="Delete" aria-label="Delete">{{ icon('trash') }}</button></div>
 </div>
 {%- endmacro %}
 {% macro photo_editor(prefix, item) -%}
 <div class="photo-editor">
   <input type="hidden" data-field name="{{ prefix }}[photos_listed]" value="1">
+  <p><small>Drag a photo to change its order. Delete removes it. Photos are sent in this order.</small></p>
   <div class="photo-list">{% for ph in item.photos %}{{ photo_row(prefix, 'ph' ~ loop.index0, ph) }}{% else %}<p class="none"><small>No photos yet.</small></p>{% endfor %}</div>
   <label class="btn small file-btn">+ Add photos<input type="file" accept="image/jpeg,image/png" multiple class="add-photo"></label>
 </div>
@@ -61,6 +56,16 @@
 
 {% block title %}Packages · {{ p.name }} · Resort Desk{% endblock %}
 {% block content %}
+<style>
+  /* photos: neat tiles (this page only); drag a tile to reorder, the corner button deletes it */
+  #editor .photo-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin:8px 0}
+  #editor .photo{position:relative;padding:0;border:1px solid #d1d5db;border-radius:12px;overflow:hidden;background:#fff;cursor:grab;transition:border-color .15s,box-shadow .15s}
+  #editor .photo:hover{border-color:#111827;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+  #editor .photo.dragging{opacity:.5}
+  #editor .photo-img{display:block;width:100%;height:120px;object-fit:cover;background:#f3f4f6}
+  #editor .photo-tools{position:absolute;top:6px;right:6px;margin:0}
+  #editor .photo-tools .icon-btn{background:#fff;border-radius:8px}
+</style>
 <div class="bd-title"><h1>Packages · {{ p.name }}</h1></div>
 <p><a class="btn" href="{{ BASE }}/properties/{{ p.id }}">Back to property</a></p>
 
@@ -215,6 +220,38 @@
     renumberAll();
     setDirty(true);
   }
+  // Photos: drag one onto another in the same list to change the order (saved with Save All Changes).
+  var draggedPhoto = null;
+  function photoOf(target) { return target && target.closest ? target.closest('.photo') : null; }
+  editor.addEventListener('dragstart', function (e) {
+    var ph = photoOf(e.target);
+    if (!ph || !ph.parentElement.classList.contains('photo-list')) return;
+    draggedPhoto = ph;
+    ph.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', '');  // Firefox starts a drag only with some data set
+  });
+  editor.addEventListener('dragover', function (e) {
+    var over = photoOf(e.target);
+    if (!draggedPhoto || !over || over.parentElement !== draggedPhoto.parentElement) return;
+    e.preventDefault();
+  });
+  editor.addEventListener('drop', function (e) {
+    var over = photoOf(e.target);
+    if (!draggedPhoto || !over || over === draggedPhoto || over.parentElement !== draggedPhoto.parentElement) return;
+    e.preventDefault();
+    var dragged = draggedPhoto;
+    draggedPhoto = null;
+    dragged.classList.remove('dragging');
+    var draggedFirst = !!(dragged.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING);
+    over.parentElement.insertBefore(dragged, draggedFirst ? over.nextSibling : over);
+    renumberAll(); setDirty(true);
+  });
+  editor.addEventListener('dragend', function () {
+    if (draggedPhoto) draggedPhoto.classList.remove('dragging');
+    draggedPhoto = null;
+  });
+
   function stayRows() { return Array.prototype.slice.call(document.querySelectorAll('#st-list details.st')); }
   function addRateRows(pkEl, stEl) {
     var stId = stEl.getAttribute('data-stay');

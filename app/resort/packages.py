@@ -487,9 +487,21 @@ def package_text(pkg: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_RATE_WORDS = re.compile(r"(?i)(package\s+rate|/\s*person|per\s+person)")
+
+
+def strip_rate_lines(text: str) -> str:
+    """The owner's header without its per-person rate lines (e.g. "<stay> - ₹<rate>/Person", "Package Rate - ₹<rate>/Person").
+    A rate lives only in its own stored field (the stay's rate in the package), never in the package text. Every other
+    line is kept as written. The Jeep line (₹ per jeep) is not a per-person rate and stays."""
+    kept = [ln for ln in str(text or "").split("\n") if not (("₹" in ln or "Rs." in ln) and _RATE_WORDS.search(ln))]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
 def header_text(pkg: dict[str, Any]) -> str:
-    """Package header and inclusions block (flow step 6a): the owner's words as stored, no itinerary and no food."""
-    lines = [f"*{pkg['name']}* ({_days(pkg['nights'])})", "", pkg["description"]]
+    """Package header and inclusions block (flow step 6a): the owner's words as stored, no itinerary and no food, and no
+    rate lines (the rates are sent by the price answer, from their own fields)."""
+    lines = [f"*{pkg['name']}* ({_days(pkg['nights'])})", "", strip_rate_lines(pkg["description"])]
     _block(lines, "Included", pkg["inclusions"])
     _block(lines, "Not included", pkg["exclusions"])
     _block(lines, "Conditions", pkg["conditions"])
@@ -769,7 +781,7 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
         pkg.update(name=name, rates=rates, itinerary=itinerary,
                    nights=_check(errors, f"{label}: nights", lambda: _required(row, "nights", 1, MAX_NIGHTS)),
                    advance_pct=_check(errors, f"{label}: advance", lambda: _opt(row, "advance_pct", 1, 100)),
-                   description=_text(row, "description", 2000), food=_text(row, "food", 1000),
+                   description=strip_rate_lines(_text(row, "description", 2000)), food=_text(row, "food", 1000),
                    inclusions=_lines(row, "inclusions"), exclusions=_lines(row, "exclusions"),
                    conditions=_lines(row, "conditions"), enabled=row.get("enabled") == "on")
         pkg["photos"] = _photos_of(row, label, usable, errors) if "photos_listed" in row else pkg.get("photos", [])
