@@ -280,9 +280,10 @@ TOOLS = TOOL_SCHEMAS  # the same list, under the name AI-2a used
 
 
 def pay_text(b: Any, lang: str, now: Any) -> str:
-    """The owner's payment-link text for a held booking."""
+    """The owner's payment-link text for a held booking. Always English: payment messages never switch language mid-chat
+    (owner, 2026-12-07); the chat's own language is ignored here."""
     minutes = max(1, int((b.hold_expires_at - now).total_seconds() // 60))
-    return t("pay", lang, id=b.id, minutes=minutes, advance=f"{b.advance:,}", url=b.payment_link_url)
+    return t("pay", "en", id=b.id, minutes=minutes, advance=f"{b.advance:,}", url=b.payment_link_url)
 
 
 def live_link(bot: Any, phone: str) -> Any:
@@ -1353,7 +1354,8 @@ class AgentTools:
             sent = self._ask_stay_once(enq, fits, bool(args.get("stay_reply_unclear")))
             note = ("The question 'Which stay would you like?' was sent by code, with only the stays free for these dates: "
                     "reply nothing more about it.") if sent else (
-                    "The stay question was already asked: do not ask it again. Answer what the guest said in one short line.")
+                    "The stay question was already asked (by code, earlier): do not ask it again in any words, not even as "
+                    "'please pick a stay'. Reply in one short line to what the guest said, or say nothing about the stay.")
             return done(True, {**facts, "stay_asked": sent, "stay_types_free": fits}, note)
         # flow step 4: units free for these dates and the group fits them (a block asks the AI once, with the reason)
         problem = self._units_fit(prop, stay, ci, co, adults, pb["id"] if pb else None)
@@ -1393,6 +1395,8 @@ class AgentTools:
             self.out.text(f"itinerary:{pkg['id']}", packages.itinerary_text(pkg))
             if doc["common_text"].strip():
                 self.out.text("common_data", doc["common_text"].strip())
+            if not enq.contact and not enq.package_confirmed:  # asked in the same batch as the package, not after an 'ok'
+                self.out.text("ask_contact", t("ask_contact", I18N_LANG.get(enq.language, "en")))
             enq.package_shown = pkg["id"]
         if pb is not None:  # the package booking made for these details: its payment state drives next_step
             enq.package_booking_id = pb["id"]
@@ -1431,7 +1435,7 @@ class AgentTools:
             return self._confirm_package(args)
 
     def _confirm_package(self, args: dict[str, Any]) -> dict[str, Any]:
-        """The guest said yes: hold the units, create the package booking, make the Razorpay link for the advance and
+        """The guest said yes: hold the units, create the package booking, make the Cashfree link for the advance and
         send it. An unpaid booking whose link ran out is renewed (the same booking). Nothing is confirmed here: only the
         signed payment event confirms (package_booking.handle_event)."""
         bot, phone = self.bot, self.phone
@@ -1500,7 +1504,7 @@ class AgentTools:
         enq.package_booking_id, enq.booking_id, enq.link_open = pb["id"], pb["id"], True
         enq.package_confirmed = True
         enq.save(bot.repo, phone)
-        self.out.text("pay", t("pay", lang, id=pb["id"], minutes=bot.config.hold_minutes, advance=f"{pb['advance']:,}",
+        self.out.text("pay", t("pay", "en", id=pb["id"], minutes=bot.config.hold_minutes, advance=f"{pb['advance']:,}",
                                url=pb["payment_link_url"]))
         if not reused:  # the same link sent again is not a new booking: the team is told once
             package_booking.alert(bot, prop, f"Package booking {pb['id']}: {pkg['name']} with {stay['name']}, "
@@ -2516,6 +2520,13 @@ class AgentTools:
         self.ran.append(name)
         try:
             return self._mark_told(handler(args or {}), enq, start)
+        except av.AdvanceNotConfigured as exc:  # an owner setting is missing, not a crash: the owner is told, the guest waits
+            log.warning("Advance not configured: %s", exc)
+            self.bot.alert_staff(f"Booking blocked: {exc}. Save the advance % for this room type in the dashboard "
+                                 "(Rooms and rates); until then guests cannot book it.")
+            return self._result(False, {"problem": "this room cannot be booked yet", "team_alerted": True}, start, enq,
+                                "Tell the guest in one short line that the team will confirm this booking with them "
+                                "shortly. Never give a price or an advance amount.")
         except Exception as exc:  # a bad tool call must never leave the guest unanswered
             log.exception("Tool %s failed", name)
             return self._result(False, {"problem": f"internal error: {type(exc).__name__}"}, start, enq,
