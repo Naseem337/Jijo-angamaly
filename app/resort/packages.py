@@ -387,10 +387,17 @@ def enabled_stays(doc: dict[str, Any]) -> list[dict[str, Any]]:
     return [s for s in doc["stays"] if s["enabled"]]
 
 
+def _loose(text: str) -> str:
+    """Letters and digits only, lower case: 'a frame', 'A-Frame', 'aframe' all become 'aframe'."""
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
 def stay_for(doc: dict[str, Any], key: str) -> dict[str, Any] | None:
-    """The enabled stay type with this id, or with this name (any letter case)."""
-    wanted = key.strip().casefold()
-    return next((s for s in enabled_stays(doc) if s["id"].casefold() == wanted or s["name"].casefold() == wanted), None)
+    """The enabled stay type with this id or name. Case, spaces and dashes are ignored ('a frame' = 'A-Frame')."""
+    wanted = _loose(key)
+    if not wanted:
+        return None
+    return next((s for s in enabled_stays(doc) if _loose(s["id"]) == wanted or _loose(s["name"]) == wanted), None)
 
 
 # ----------------------------------------------------------------------------- capacity, allocation, price
