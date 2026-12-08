@@ -48,8 +48,9 @@ def test_1_package_holds_and_links_end_after_the_saved_nine_minutes_and_a_later_
     pb, _ = open_booking(w)
     assert pb["link_minutes"] == 9
     assert datetime.fromisoformat(pb["hold_expires_at"]) == now + timedelta(minutes=9)  # the application's expiry
-    # Razorpay is asked for no earlier than its own minimum (15 minutes), so the link never ends before our 9-minute hold
-    assert fake.created[-1]["expire_by"] == int((now + timedelta(minutes=15)).timestamp())
+    # Cashfree's link ends HOLD_MINUTES (9) after the provider makes it (its own clock; the booking clock is fixed in tests)
+    import time
+    assert abs(fake.created[-1]["expire_by"] - (time.time() + 9 * 60)) < 120
     w.repo.save_property(replace(prop(w), package_link_minutes=5))  # the owner later changes the setting
     again = w.repo.get_package_booking(pb["id"])
     assert again["link_minutes"] == 9 and again["hold_expires_at"] == pb["hold_expires_at"]  # the booking keeps its own
@@ -89,50 +90,59 @@ def with_real_railway_fake(w) -> FakeCashfree:
     return with_real_cashfree(w)
 
 
-# ----------------------------------------------------------------------------- 4-7. per-category advance
+# ----------------------------------------------------------------------------- 4-7. one advance % per property
 
-def _room(w, name: str, base_rate: int, advance_pct: int | None) -> RoomType:
-    return w.repo.save_room_type(RoomType(w.p1.id, name, units=3, base_rate=base_rate, advance_pct=advance_pct))
+def _room(w, name: str, base_rate: int) -> RoomType:
+    return w.repo.save_room_type(RoomType(w.p1.id, name, units=3, base_rate=base_rate))
 
 
-def test_4_each_room_category_uses_its_own_advance_percentage(world):
+def _set_advance(w, pct: int | None) -> None:
+    w.repo.save_property(replace(w.repo.get_property(w.p1.id), advance_pct=pct))
+
+
+def test_4_every_room_category_uses_the_propertys_one_advance_percentage(world):
     w = world
+    _set_advance(w, 40)
     prop_p1 = w.repo.get_property(w.p1.id)
-    a, b = _room(w, "Alpha", 1000, 40), _room(w, "Bravo", 1000, 25)
+    a, b = _room(w, "Alpha", 1000), _room(w, "Bravo", 1000)
     qa = av.quote(prop_p1, a, [], CI, CO, 1)
     qb = av.quote(prop_p1, b, [], CI, CO, 1)
     assert (qa.total, qa.advance, qa.advance_pct) == (2000, 800, 40)
-    assert (qb.total, qb.advance, qb.advance_pct) == (2000, 500, 25)
+    assert (qb.total, qb.advance, qb.advance_pct) == (2000, 800, 40)
 
 
-def test_5_a_stay_split_over_categories_adds_each_categorys_own_advance(world):
+def test_5_a_stay_split_over_categories_uses_the_same_percentage_for_each_part(world):
     w = world
+    _set_advance(w, 40)
     prop_p1 = w.repo.get_property(w.p1.id)
-    a, b = _room(w, "Alpha", 1000, 40), _room(w, "Bravo", 2000, 25)
+    a, b = _room(w, "Alpha", 1000), _room(w, "Bravo", 2000)
     qa, qb = av.quote(prop_p1, a, [], CI, CO, 1), av.quote(prop_p1, b, [], CI, CO, 1)
     total, advance = qa.total + qb.total, qa.advance + qb.advance
-    assert total == 6000 and advance == 800 + 1000  # 40 % of 2,000 plus 25 % of 4,000
-    assert advance == round(qa.total * 40 / 100) + round(qb.total * 25 / 100)
+    assert total == 6000 and advance == 800 + 1600  # 40 % of 2,000 plus 40 % of 4,000
+    assert advance == round(qa.total * 40 / 100) + round(qb.total * 40 / 100)
 
 
-def test_6_a_missing_category_advance_blocks_the_payment_link_with_a_configuration_error(world):
+def test_6_a_property_without_an_advance_percentage_blocks_the_payment_link(world):
     w = world
+    _set_advance(w, None)  # the owner never saved the property's advance %
     prop_p1 = w.repo.get_property(w.p1.id)
-    unset = _room(w, "Charlie", 1000, None)  # the owner never saved this category's advance
-    unset.advance_pct = None  # the test helper fills a test value; this category has none saved
-    with pytest.raises(AdvanceNotConfigured, match="Charlie"):
-        av.quote(prop_p1, unset, [], CI, CO, 1)  # no price with an advance is ever produced for it
-    with pytest.raises(AdvanceNotConfigured):
-        av.advance_for(_room(w, "Delta", 1000, 0), 2000)  # 0 is not a percentage either
+    room = _room(w, "Charlie", 1000)
+    with pytest.raises(AdvanceNotConfigured, match="Advance to pay online"):
+        av.quote(prop_p1, room, [], CI, CO, 1)  # no price with an advance is ever produced
+    for bad in (0, 101):
+        _set_advance(w, bad)
+        with pytest.raises(AdvanceNotConfigured):
+            av.advance_for(w.repo.get_property(w.p1.id), 2000)  # 0 and over 100 are not percentages
 
 
 def test_7_existing_bookings_keep_their_advance_after_a_settings_change(world):
     w = world
-    rt = _room(w, "Echo", 1000, 40)
+    _set_advance(w, 40)
+    rt = _room(w, "Echo", 1000)
     now = w.clock.now()
     held = w.repo.create_holds([Booking(w.p1.id, rt.id, GUEST, CI, CO, 2, 0, 1, 2000, 800, now, status="hold",
                                         hold_expires_at=now + timedelta(minutes=9), advance_pct=40)], now)[0]
-    w.repo.save_room_type(replace(rt, advance_pct=10))  # the owner changes the category afterwards
+    _set_advance(w, 10)  # the owner changes the property's advance % afterwards
     stored = w.repo.get_booking(held.id)
     assert (stored.advance, stored.advance_pct, stored.total) == (800, 40, 2000)  # the booking keeps its snapshot
 

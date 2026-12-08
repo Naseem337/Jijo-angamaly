@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from app.resort.models import ChatMessage
 
 STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}
 ASK = "Alleppey 10 nov to 12 nov 2 persons"
+ROOMS_OK = "Yes, rooms are available for your dates.\nFor 2 persons: 1 room(s)."  # the availability line, sent first
 
 
 class Spy:
@@ -60,8 +62,8 @@ def test_a_tool_call_is_run_its_result_is_fed_back_and_the_final_text_is_the_ans
     assert [m.role for m in second[-2:]] == ["assistant", "tool"]  # the AI's call, then what the tool answered
     assert second[-2].tool_calls[0].name == "update_enquiry" and second[-1].tool_call_id == second[-2].tool_calls[0].id
     fed = res.calls[0]["result"]
-    assert set(fed) == {"ok", "facts", "sent", "next_step", "note"} and fed["ok"] is True
-    assert fed["sent"] == ["room_label"] and fed["next_step"] == "ask_contact"
+    assert {"ok", "facts", "sent", "next_step", "note"} <= set(fed) and fed["ok"] is True
+    assert "room_label" in fed["sent"] and fed["next_step"] == "ask_contact"
     assert not second[-1].is_error
 
 
@@ -88,7 +90,7 @@ def test_at_most_4_rounds_of_tool_calls_run(world):
     assert len(res.calls) == 4 and w.llm.script == []  # the 5th reply's call is not run
     assert len(w.llm.calls) == 6  # 5 + the one 'call reply()' ask
     assert len([m for m in w.llm.calls[4].messages if m.role == "tool"]) == 4
-    assert res.outcome == "say_again"  # nothing was said twice: the one fixed fallback
+    assert res.outcome == "fallback"  # nothing was said twice: the one fixed fallback (a readable message)
 
 
 def test_a_bad_tool_call_from_the_ai_is_reported_back_and_never_crashes(world):
@@ -107,26 +109,26 @@ def test_a_bad_tool_call_from_the_ai_is_reported_back_and_never_crashes(world):
 def test_the_messages_go_in_the_order_they_were_made_tools_then_the_reply(world):
     w = world
     res, box = go(w, ASK + ", is there a pool?", tool("update_enquiry", **STAY), answer("Yes, there is a pool."))
-    assert res.sent == ["room_label", "ai"]
-    assert [i.text for i in box.sent] == ["*Deluxe*", "Yes, there is a pool."]
+    assert [s for s in res.sent if not s.startswith("wait")] == ["rooms_ok", "room_label", "ai"]
+    assert [i.text for i in box.sent if not i.key.startswith("wait")] == [ROOMS_OK, "*Deluxe*", "Yes, there is a pool."]
 
 
 def test_the_order_holds_when_it_goes_out_live(world):
     w = world
     go(w, ASK + ", is there a pool?", tool("update_enquiry", **STAY), answer("Yes, there is a pool."), live=True)
-    assert w.wa.texts(GUEST) == ["*Deluxe*", "Yes, there is a pool."]
+    assert w.wa.texts(GUEST) == [ROOMS_OK, "*Deluxe*", "Yes, there is a pool."]
 
 
 def test_the_reply_comes_after_the_photos(pw):
     w = pw
     res, box = go(w, ASK + ", is there a pool?", tool("update_enquiry", **STAY), answer("Yes, there is a pool."))
-    assert res.sent[0] == "glimpse" and "photos:3" in res.sent and res.sent[-1] == "ai"
+    assert res.sent[0] == "rooms_ok" and res.sent.index("glimpse") < res.sent.index("photos:3") and res.sent[-1] == "ai"
 
 
 def test_final_text_after_a_tool_is_a_note_never_sent(world):
     w = world
     res, box = go(w, ASK, tool("update_enquiry", **STAY), reply("[no reply]"))
-    assert res.reply == "" and res.sent == ["room_label"] and res.notes == ["[no reply]"]
+    assert res.reply == "" and "ai" not in res.sent and res.sent[-1] == "room_label" and res.notes == ["[no reply]"]
 
 
 # --------------------------------------------------------------------------- never silent
@@ -134,11 +136,13 @@ def test_final_text_after_a_tool_is_a_note_never_sent(world):
 
 def test_nothing_sent_never_means_a_fixed_step_text(world):
     w = world
-    res, box = go(w, "hmm", reply("[no reply]"), reply(""))  # nothing for the guest twice -> say again
-    assert res.outcome == "say_again" and res.sent == ["say_again_short"]
+    res, box = go(w, "hmm", reply("[no reply]"), reply(""))  # nothing for the guest twice: a readable message gets the fallback
+    assert res.outcome == "fallback" and res.sent == ["fallback"]
     Enquiry(place=w.p1.id).save(w.repo, GUEST)
     again, box = go(w, "hmm", reply(""), reply(""))
-    assert again.outcome == "say_again" and again.sent == ["say_again_short"]
+    assert again.outcome == "fallback" and again.sent == ["fallback"]
+    silent, box = go(w, "??", reply(""), reply(""))  # nothing to read: "say that again" (only then)
+    assert silent.outcome == "say_again" and silent.sent == ["say_again_short"]
 
 
 def test_nothing_sent_and_nothing_open_asks_to_say_it_again(world):
@@ -146,7 +150,7 @@ def test_nothing_sent_and_nothing_open_asks_to_say_it_again(world):
     from datetime import date
     Enquiry(place=w.p1.id, check_in=date(2026, 11, 10), check_out=date(2026, 11, 12), adults=2, booking_id="x",
             paid=True, checked={"available": True}).save(w.repo, GUEST)
-    res, box = go(w, "hmm", reply(""), reply(""))
+    res, box = go(w, "??", reply(""), reply(""))
     assert res.outcome == "say_again" and res.sent == ["say_again_short"]
     assert texts(box)["say_again_short"] == "Sorry, could you say that again?"
 
@@ -159,19 +163,21 @@ def test_an_answer_alone_is_enough_no_extra_step(world):
 # --------------------------------------------------------------------------- the LLM fails
 
 
-def test_an_llm_error_gets_ai_down_and_one_staff_alert_per_30_minutes(world):
+def test_an_llm_error_gets_ai_down_and_one_developer_alert_per_30_minutes(world, monkeypatch):
     w = world
+    from app.resort.agent import alerts
+    calls: list[str] = []
+    monkeypatch.setattr(alerts, "dev_alert", lambda bot, exc, dry_run=False: calls.append(str(exc)))
     first, _ = go(w, "hello?", LLMError("mock", "down"), live=True)
-    assert first.outcome == "ai_down" and first.sent == ["ai_down", "staff:ai_down"] and "down" in first.error
+    assert first.outcome == "ai_down" and first.sent == ["ai_down"] and "down" in first.error
     down = w.wa.texts(GUEST)[-1]
     assert down.startswith("Sorry") and "contact the team directly" in down and "9497861924" in down
-    alerts = lambda: [m for m in w.wa.texts(STAFF) if m.startswith("Bot could not answer a message from")]  # noqa: E731
-    assert len(alerts()) == 1 and "hello?" in alerts()[0]
+    assert len(calls) == 1 and "down" in calls[0]  # the developer is told once; the owner is not told about AI errors
     second, _ = go(w, "anyone there?", LLMError("mock", "down"), live=True)  # still down, 1 minute later
-    assert second.sent == ["ai_down"] and len(alerts()) == 1 and w.wa.texts(GUEST)[-1] == down  # told, not alerted again
+    assert second.sent == ["ai_down"] and len(calls) == 1 and w.wa.texts(GUEST)[-1] == down  # told, not alerted again
     w.clock.advance(minutes=31)
     third, _ = go(w, "hello??", LLMError("mock", "down"), live=True)
-    assert third.sent == ["ai_down", "staff:ai_down"] and len(alerts()) == 2
+    assert third.sent == ["ai_down"] and len(calls) == 2
 
 
 def test_a_dry_run_ai_down_only_records_and_never_uses_up_the_alert_slot(world):
@@ -180,7 +186,7 @@ def test_a_dry_run_ai_down_only_records_and_never_uses_up_the_alert_slot(world):
     w.bot.wa = spy
     a, box = go(w, "hello?", LLMError("mock", "down"))
     b, box2 = go(w, "hello?", LLMError("mock", "down"))
-    assert a.sent == ["ai_down", "staff:ai_down"] and b.sent == ["ai_down", "staff:ai_down"] and spy.calls == []
+    assert a.sent == ["ai_down"] and b.sent == ["ai_down"] and spy.calls == []
     assert getattr(w.bot, "_down_alerted", None) is None
 
 
@@ -188,13 +194,13 @@ def test_no_llm_at_all_is_ai_down(world):
     w = world
     box = bot_outbox(w.bot, GUEST, dry_run=True)
     res = run_turn(w.bot, None, GUEST, "hi there", box)
-    assert res.outcome == "ai_down" and res.sent == ["ai_down", "staff:ai_down"]
+    assert res.outcome == "ai_down" and res.sent == ["ai_down"]
 
 
 def test_the_llm_failing_after_a_tool_already_spoke_does_not_add_ai_down_text(world):
     w = world
     res, box = go(w, ASK, tool("update_enquiry", **STAY), LLMError("mock", "down"))
-    assert res.outcome == "ai_down" and res.sent == ["room_label", "staff:ai_down"]
+    assert res.outcome == "ai_down" and "ai_down" not in res.sent and res.sent[-1] == "room_label"
 
 
 # --------------------------------------------------------------------------- what the AI sees
@@ -217,14 +223,17 @@ def test_the_swipe_note_goes_only_on_the_latest_of_several_messages(world):
 
 def test_swipe_note_finds_the_room_of_a_photo_a_label_and_other_messages(pw):
     w = pw
-    go(w, ASK, tool("update_enquiry", **STAY), answer("Please share your name and mobile number to proceed."),
+    # every text gets its own WhatsApp id (the shared fake answers 'wamid.x' to all, and a swipe-reply finds one message)
+    w.wa.send_text = lambda to, text: (w.wa.sent.append((to, "text", text)), f"wamid.out{len(w.wa.sent)}")[1]
+    go(w, ASK,tool("update_enquiry", **STAY), answer("Please share your name and mobile number to proceed."),
        live=True)
     rows = w.repo.list_chat(GUEST, limit=300)
     photo = next(m for m in rows if m.text == f"[photo] {w.refs['deluxe'][0]}")
-    assert swipe_note(w.bot, GUEST, photo.wamid) == "[Guest swiped-replied to the photo of Deluxe]"
+    assert swipe_note(w.bot, GUEST, photo.wamid).startswith("[Guest swiped-replied to the photo of Deluxe. Their message is about THIS room")
     ask = next(m for m in rows if m.text.startswith("Please share your name"))
     assert swipe_note(w.bot, GUEST, ask.wamid) == f'[Guest swiped-replied to your message: "{ask.text}"]'
-    assert swipe_note(w.bot, GUEST, "wamid.unknown") == "" and swipe_note(w.bot, GUEST, None) == ""
+    unknown = swipe_note(w.bot, GUEST, "wamid.unknown")  # a message we never logged: the note says so, never a room
+    assert unknown.startswith("[Guest swiped-replied to an earlier message that cannot be found") and swipe_note(w.bot, GUEST, None) == ""
 
 
 def test_the_prompt_has_no_rupee_amount_and_all_its_blocks(world):
@@ -233,7 +242,7 @@ def test_the_prompt_has_no_rupee_amount_and_all_its_blocks(world):
     go(w, "ok", answer("Fine."))  # a second turn: the checked stay is now in CURRENT ENQUIRY
     for call in w.llm.calls:
         system = call.system
-        assert "₹" not in system and "Rs " not in system and "rupee" not in system.lower()
+        assert not re.search(r"₹\s*\d|Rs\.? ?\d", system)  # a ₹ placeholder is not an amount; no figure is
         for amount in ("4000", "4,000", "8000", "8,000", "9500"):
             assert amount not in system
         assert "Resort Booking Assistant" in system and "{brand}" not in system
@@ -248,18 +257,18 @@ def test_the_prompt_has_no_rupee_amount_and_all_its_blocks(world):
 def test_the_owner_rules_are_in_the_prompt(world):
     w = world
     go(w, "hi", answer("Hi, How may I assist you?"))
-    system = w.llm.calls[0].system
-    for line in ("Discount: first ask", "second ask → talk_to_owner(other)", "state only if_cancelled_today",
-                 "a NEW booking", "Please bring your ID proof while coming."):
+    system = " ".join(w.llm.calls[0].system.split())  # the rules are wrapped over lines in the prompt
+    for line in ("first ask → ONE short line", "(second ask) → talk_to_owner(other", "only if_cancelled_today",
+                 'ID proof: "Please bring your ID proof while coming."'):
         assert line in system, line
 
 
-def test_every_call_offers_the_13_tools_at_low_temperature(world):
+def test_every_call_offers_every_tool_at_low_temperature(world):
     w = world
     go(w, ASK, tool("update_enquiry", **STAY), answer("Done."))
     assert len(w.llm.calls) == 2
     for call in w.llm.calls:
-        assert call.tools == TOOL_SCHEMAS and len(call.tools) == 13
+        assert call.tools == TOOL_SCHEMAS and len(call.tools) == len(TOOL_SCHEMAS)
         assert call.temperature == 0.2 and call.max_tokens == 300
 
 

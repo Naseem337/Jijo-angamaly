@@ -81,5 +81,5 @@ def test_check_out_or_nights_is_said_in_the_tool_description():
 def test_the_today_block_gives_a_worked_example():
     block = today_block(date(2026, 11, 25))
     assert block.startswith("TODAY\nToday is Wed 25 Nov 2026 (2026-11-25), India time.")
-    assert "Dates: pass only what the guest said ('12' → {day: 12}); code takes the next time it comes (12 Dec)." in block
+    assert "Dates written as numbers / months: pass only what the guest said ('12' → {day: 12}); code takes the next time it comes (12 Dec)." in block
     assert "(12 Jan)" in today_block(date(2026, 12, 25))

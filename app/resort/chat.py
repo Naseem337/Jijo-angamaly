@@ -1314,7 +1314,7 @@ class ChatMixin:
                       dates=f"{_day(paid[0].check_in)} to {_day(paid[0].check_out)}")
         step = self._open_step(phone, st)
         if step and step == (self.repo.last_outbound_text(phone) or ""):  # just above: the short pointer to it
-            step = t("fill_form", lang) if step == self.form_text(st, lang) else t("contact_again", lang) \
+            step = t("fill_form", lang) if step == self._form_or_none(st, lang) else t("contact_again", lang) \
                 if step == t("ask_contact", lang) else step
         if step and step.startswith("Sure, "):  # 'Hi. Kindly confirm the Location', not 'Hi. Sure, ...'
             step = step[6:7].upper() + step[7:]
@@ -1636,7 +1636,7 @@ class ChatMixin:
         if not self._send_plan(phone, plan):
             self._text(phone, t("photos_sent", lang), repeat_ok=True)
         step = self._open_step(phone, st)
-        if step == self.form_text(st, lang) and not (st.get("bk") or {}).get("check_in"):
+        if step == self._form_or_none(st, lang) and not (st.get("bk") or {}).get("check_in"):
             # photos before any dates (owner, 2026-11-21): say WHY the dates are needed, once per conversation
             self._text(phone, t("dates_for_availability", lang))
         if step and step != (self.repo.last_outbound_text(phone) or ""):
@@ -1821,7 +1821,7 @@ class ChatMixin:
         elif step := self.next_step(phone, st):
             # the open step, or a short pointer to it when it is the message just above (never 'type that again'
             # after the name ask, 2026-11-21)
-            msg = step if step != last else (t("fill_form", lang) if step == self.form_text(ctx.st, lang) else t(
+            msg = step if step != last else (t("fill_form", lang) if step == self._form_or_none(ctx.st, lang) else t(
                 "contact_again", lang) if step == t("ask_contact", lang) else self._towns_text() + " ?"
                 if "Kindly confirm the Location" in step else t("say_again", lang))
         elif wish and not (st.get("bk") or {}).get("check_in"):
@@ -2014,6 +2014,14 @@ class ChatMixin:
             if form == last:
                 return
         self._text(phone, form, repeat_ok=True)
+
+    def _form_or_none(self, st: dict[str, Any] | None, lang: str) -> str | None:
+        """The form when a property is chosen (for comparisons only); None while the location is still open, so
+        the location question is never mistaken for a refusal (live chat 2026-11-21)."""
+        try:
+            return self.form_text(st, lang)
+        except av.SettingNotConfigured:
+            return None
 
     def form_text(self, st: dict[str, Any] | None, lang: str) -> str:
         """The owner's booking form in this language, with the adult age rule of the property being booked (saved in
@@ -3469,7 +3477,7 @@ class ChatMixin:
         q = av.quote(prop, rt, self.repo.list_rate_rules(rt.id), ci, co, rooms, beds, adults=adults)
         fee = prop.early_checkin_rate * rooms if early else 0
         total = q.total + fee
-        return q, fee, total, av.advance_for(rt, total) if fee else q.advance  # the category's own percentage
+        return q, fee, total, av.advance_for(prop, total) if fee else q.advance  # the property's percentage
 
     def _tool_check(self, ctx: _Turn, a: dict[str, Any]) -> dict[str, Any]:
         st = ctx.st
@@ -4075,7 +4083,7 @@ class ChatMixin:
             notes.append(f"Early check-in {self._short_time(prop.early_checkin_time)}: {_money(fee)}")
         booking = Booking(prop.id, rt.id, phone, ci, co, bk["adults"], bk["children"], chosen["rooms"], total,
                           advance, now, guest_name=name, language=lang, hold_expires_at=now + hold,
-                          advance_pct=rt.advance_pct,
+                          advance_pct=q.advance_pct,
                           notes="; ".join(notes))
         summary = self._summary_text(prop, rt, chosen["rooms"], chosen["extra_beds"], ci, co, q,
                                      bk["adults"] + bk["children"], name=name, mobile=mobile, fee=fee,
@@ -4146,7 +4154,7 @@ class ChatMixin:
                                                       rt.max_occupancy * p["rooms"] - adults, children_left)
             adults_left, children_left = adults_left - adults, children_left - children
             parts.append(Booking(prop.id, rt.id, phone, ci, co, adults, children, p["rooms"], p["total"], p["advance"], now,
-                                 guest_name=name, language=lang, hold_expires_at=now + hold, advance_pct=p["advance_pct"],
+                                 guest_name=name, language=lang, hold_expires_at=now + hold, advance_pct=prop.advance_pct,
                                  notes=f"Mobile: {display_phone(mobile)}" + (
                                      f"; Extra beds: {p['beds']}" if p.get("beds") else "")))
             types.append((rt, p["rooms"]))

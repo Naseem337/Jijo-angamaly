@@ -54,7 +54,7 @@ def test_dates_known_consider_and_free_says_also_free_then_label_and_photos(pw):
 def test_a_free_claim_needs_a_free_room_from_a_tool_this_turn():
     no = guard.Sources(code="", guest="")
     assert guard.problems("Yes, the Family Suite is also free for your dates.", no)
-    assert guard.problems("Sorry, the Family Suite is not free on your dates.", no) == []
+    assert guard.problems("Sorry, the Family Suite is not free on your dates.", no)  # no tool checked: never a 'not free' claim
     assert guard.problems("Free parking is available.", no) == []  # not a room claim
     yes = guard.Sources(code="", guest="", free_now=True)
     assert guard.problems("Yes, the Family Suite is also free for your dates.", yes) == []

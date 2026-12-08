@@ -132,7 +132,7 @@ def test_the_agent_never_offers_or_adds_bbq_while_it_is_off(world):
     res, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
                                            "adults": 2, "stay_type": "Tent", "bbq_kg": 3},
                      said="Kanthalloor 10 nov to 12 nov 2 persons tent bbq 3 kg")
-    assert res["facts"]["bbq_offered"] is False and res["facts"]["bbq_kg"] == 0
+    assert res["facts"]["bbq"] is None and res["facts"]["bbq_kg"] == 0  # off: never offered, never charged
     assert res["facts"]["total"] == 6800
     assert not any("BBQ" in text for _, text, _ in sent)
 

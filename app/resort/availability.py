@@ -211,12 +211,14 @@ class AdvanceNotConfigured(ValueError):
     """The room category has no advance percentage saved in the dashboard. No payment link is made for it."""
 
 
-def advance_for(rt: RoomType, total: int) -> int:
-    """The advance for a total priced in this room category, with the category's own saved percentage."""
-    if not isinstance(rt.advance_pct, int) or isinstance(rt.advance_pct, bool) or not 1 <= rt.advance_pct <= 100:
-        raise AdvanceNotConfigured(f"the advance for the room type '{rt.name}' is not set in the dashboard "
-                                   f"(Rooms and rates > {rt.name} > advance)")
-    return round(total * rt.advance_pct / 100)
+def advance_for(prop: Property, total: int) -> int:
+    """The advance for a total at this property: its one saved percentage (owner, 2026-12-07: one setting per property,
+    shared by every room type). A missing one raises, never a default."""
+    pct = prop.advance_pct
+    if not isinstance(pct, int) or isinstance(pct, bool) or not 1 <= pct <= 100:
+        raise AdvanceNotConfigured(f"the advance % for {prop.name or 'this property'} is not set in the dashboard "
+                                   "(Properties > edit > Advance to pay online)")
+    return round(total * pct / 100)
 
 
 @dataclass(frozen=True)
@@ -256,8 +258,8 @@ def quote(prop: Property, rt: RoomType, rules: list[RateRule], check_in: date, c
                                    "(Properties > edit > GST)")
     gst = round(subtotal * prop.gst_pct / 100)
     total = subtotal + gst
-    advance = advance_for(rt, total)  # this category's own percentage; a missing one raises (no payment link)
-    return Quote(nights, rooms, subtotal, gst, total, advance, per_night, rt.advance_pct)
+    advance = advance_for(prop, total)  # the property's percentage; a missing one raises (no payment link)
+    return Quote(nights, rooms, subtotal, gst, total, advance, per_night, prop.advance_pct)
 
 
 # --------------------------------------------------------------------------- availability

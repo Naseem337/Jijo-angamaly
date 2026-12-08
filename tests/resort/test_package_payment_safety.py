@@ -6,6 +6,7 @@ Concurrency tests open a second database connection on the same file, which is h
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -27,7 +28,8 @@ from cashfree_fake import FakeCashfree
 from test_bot import GUEST, STAFF, world  # noqa: F401  (fixture)
 from test_kanthalloor_packages import CI, CO, book, call, prop, setup
 
-WEBHOOK = "/resort/razorpay/webhook"
+WEBHOOK = "/resort/cashfree/webhook"
+CASHFREE_SECRET = "whsec"  # the test secret; the route reads CASHFREE_SECRET_KEY
 TENT_ADVANCE = 3400  # Tent, 2 adults, 2 nights: 2 x 3,400 = 6,800 at 50 %
 
 
@@ -88,14 +90,18 @@ def second_process(w, fake: FakeCashfree):
     return SimpleNamespace(repo=repo, bot=bot, clock=w.clock, wa=w.wa, pay=w.pay, p2=w.p2, llm=w.llm)
 
 
-def signed(body: bytes, secret: str = "whsec") -> str:
-    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+def signed_headers(body: bytes, timestamp: str = "1767225600", secret: str = CASHFREE_SECRET) -> dict[str, str]:
+    """Cashfree's headers: base64(HMAC-SHA256(timestamp + raw body, secret))."""
+    digest = hmac.new(secret.encode(), timestamp.encode() + body, hashlib.sha256).digest()
+    return {"x-webhook-timestamp": timestamp, "x-webhook-signature": base64.b64encode(digest).decode()}
 
 
 def paid_event(pb_id: str, link: str, amount_rupees: int, payment_id: str = "pay_9") -> bytes:
-    return json.dumps({"event": "payment_link.paid", "payload": {
-        "payment_link": {"entity": {"id": link, "reference_id": pb_id, "amount": amount_rupees * 100}},
-        "payment": {"entity": {"id": payment_id, "amount": amount_rupees * 100, "payment_link_id": link}}}}).encode()
+    """A Cashfree PAYMENT_LINK_EVENT for a paid link (our link id is the booking id plus a suffix)."""
+    return json.dumps({"type": "PAYMENT_LINK_EVENT", "version": 1, "data": {
+        "link_id": link, "link_status": "PAID", "link_amount": f"{amount_rupees}.00",
+        "link_amount_paid": f"{amount_rupees}.00",
+        "order": {"order_amount": amount_rupees, "transaction_id": payment_id, "transaction_status": "SUCCESS"}}}).encode()
 
 
 def webhook_client(w) -> TestClient:
@@ -209,22 +215,23 @@ def test_6_a_failed_staff_alert_is_recorded_as_failed_and_the_token_is_not_store
 
 def test_7_duplicate_signed_webhooks_are_idempotent(world, monkeypatch):
     w = world
+    monkeypatch.setenv("CASHFREE_SECRET_KEY", CASHFREE_SECRET)
     fake = with_real_railway_and_staff(w)
     pb, link = open_booking(w, fake)
     client = webhook_client(w)
     body = paid_event(pb["id"], link, TENT_ADVANCE)
-    headers = {"x-razorpay-signature": signed(body)}
+    headers = signed_headers(body)
     real_handle = package_booking.handle_event
     monkeypatch.setattr(package_booking, "handle_event", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("restart")))
-    # a crash while processing is answered with an error, so Razorpay sends the event again
+    # a crash while processing is answered with an error, so Cashfree sends the event again
     assert client.post(WEBHOOK, content=body, headers=headers).status_code == 500
     assert w.repo.get_package_booking(pb["id"])["status"] == "hold"
     monkeypatch.setattr(package_booking, "handle_event", real_handle)
     assert client.post(WEBHOOK, content=body, headers=headers).status_code == 200
-    assert client.post(WEBHOOK, content=body, headers=headers).status_code == 200  # Razorpay retries it
+    assert client.post(WEBHOOK, content=body, headers=headers).status_code == 200  # Cashfree retries it
     after = w.repo.get_package_booking(pb["id"])
     assert after["status"] == "paid" and after["paid_amount"] == TENT_ADVANCE
-    assert sum("Payment received" in text for text in guest_texts(w)) == 1  # one confirmation, not two
+    assert sum("Booking Confirmed" in text for text in guest_texts(w)) == 1  # one confirmation (the glimpse), not two
 
 
 def test_8_an_invalid_amount_or_a_superseded_link_cannot_confirm_a_booking(world):

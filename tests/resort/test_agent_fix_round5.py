@@ -59,8 +59,7 @@ def test_a_missing_language_still_falls_back_in_code(world):
 
 def test_the_date_description_says_a_month_word_is_always_copied():
     desc = spec("update_enquiry").parameters["properties"]["check_in"]["description"]
-    assert "'20 Nov' → {day: 20, month: 11}. A month word the guest wrote is ALWAYS copied." in desc
-    assert "Only leave month null if the guest wrote no month." in desc
+    assert "copy only what they said: '20 Nov' → {day: 20, month: 11}; never fill month or year yourself." in desc
 
 
 # --------------------------------------------------------------------------- 6. all_rooms when everything was shown

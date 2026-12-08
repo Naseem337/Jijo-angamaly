@@ -3,7 +3,7 @@
 {% block title %}Bookings · Resort Desk{% endblock %}
 {% block content %}
 {# Bookings management in the owner's reference style (2026-11-18): summary cards, status tabs, search, one clean table #}
-{% set keep = {'property_id': f.get('property_id', ''), 'q': f.get('q', ''), 'sort': f.get('sort', '')} %}
+{% set keep = {'property_id': f.get('property_id', ''), 'q': f.get('q', ''), 'sort': f.get('sort', ''), 'category': f.get('category', '')} %}
 {% macro tab_url(status) -%}{{ BASE }}/bookings?status={{ status }}{% for k, v in keep.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}{%- endmacro %}
 <div class="mg-head"><h1>Bookings management</h1>
   <div class="actions"><a class="btn" href="{{ BASE }}/bookings/export.csv?{{ query }}">{{ icon('download') }} Export</a>
@@ -13,6 +13,11 @@
   <div class="mg-stat"><small>Collected this month</small><b>{{ month_collected|rupees }}</b></div>
   <div class="mg-stat"><small>Upcoming stays</small><b>{{ upcoming_count }}</b><span>Next 30 days</span></div>
 </div>
+
+{% if categories %}<nav class="mg-tabs mg-cats">
+  <a href="{{ BASE }}/bookings?status={{ f.get('status', '') }}" class="{{ 'on' if not f.get('category') }}">All categories</a>
+  {% for g in categories %}<a href="{{ BASE }}/bookings?category={{ g|urlencode }}&status={{ f.get('status', '') }}" class="{{ 'on' if f.get('category') == g }}">{{ g }}</a>{% endfor %}
+</nav>{% endif %}
 
 <nav class="mg-tabs">
   <a href="{{ tab_url('') }}" class="{{ 'on' if not f.get('status') }}">All <i>{{ total_count }}</i></a>
@@ -33,18 +38,19 @@
     <button class="btn primary">Apply</button><a class="btn ghost" href="{{ BASE }}/bookings?property_id=">Clear</a></div></details>
 </form>
 
-<div class="mg-table card-cards"><table><thead><tr><th>Guest</th><th>Stay</th><th>Room</th><th>Guests</th><th>Status</th><th class="r">Amount</th><th>Booked on</th><th></th></tr></thead><tbody>
-{% for b in items %}
-<tr class="click" data-href="{{ BASE }}/bookings/{{ b.id }}">
+<div class="mg-table card-cards"><table><thead><tr><th>Guest</th><th>Property</th><th>Stay</th><th>Room</th><th>Guests</th><th>Status</th><th class="r">Amount</th><th>Booked on</th><th></th></tr></thead><tbody>
+{% for b in items %}{% set href = b.package_href or (BASE ~ '/bookings/' ~ b.id) %}
+<tr class="click" data-href="{{ href }}">
   <td class="card-main"><div class="mg-who"><span class="mg-av">{{ (b.guest_name or '?')[:1]|upper }}</span><div><b>{{ b.guest_name or 'Guest' }}</b><small>{{ b.guest_phone }}</small></div></div></td>
+  <td data-label="Property">{{ props[b.property_id].name if b.property_id in props else '' }}{% if b.property_id in props and props[b.property_id].group %}<small class="block">{{ props[b.property_id].group }}</small>{% endif %}</td>
   <td data-label="Stay">{{ b.check_in.strftime('%d %b') }} → {{ b.check_out.strftime('%d %b %Y') }}<small class="block">{{ b.nights }} night{{ 's' if b.nights != 1 }}</small></td>
-  <td data-label="Room">{{ rooms[b.room_type_id].name if b.room_type_id in rooms else '' }}{% if b.rooms > 1 %} × {{ b.rooms }}{% endif %}{% if b.room_numbers %}<small class="block">#{{ b.room_numbers }}</small>{% endif %}</td>
+  <td data-label="Room">{% if b.room_label %}{{ b.room_label }}{% else %}{{ rooms[b.room_type_id].name if b.room_type_id in rooms else '' }}{% if b.rooms > 1 %} × {{ b.rooms }}{% endif %}{% endif %}{% if b.room_numbers %}<small class="block">#{{ b.room_numbers }}</small>{% endif %}</td>
   <td data-label="Guests">{{ b.adults + b.children }}</td>
   <td data-label="Status">{{ pill(b.status) }}</td>
   <td class="r" data-label="Amount"><b>{{ b.total|rupees }}</b>{% if b.paid_amount %}<small class="block">{{ b.paid_amount|rupees }} paid</small>{% else %}<small class="block">Unpaid</small>{% endif %}</td>
   <td data-label="Booked on">{{ b.created_at|ist('%d %b %Y · %I:%M %p') }}</td>
-  <td class="r card-act"><a class="mg-dots" href="{{ BASE }}/bookings/{{ b.id }}" aria-label="Open booking">•••</a></td></tr>
-{% else %}<tr><td colspan="8" class="card-empty">{{ empty("No bookings match", "book", BASE ~ "/bookings/new", "Create a booking") }}</td></tr>{% endfor %}
+  <td class="r card-act"><a class="mg-dots" href="{{ href }}" aria-label="Open booking">•••</a></td></tr>
+{% else %}<tr><td colspan="9" class="card-empty">{{ empty("No bookings match", "book", BASE ~ "/bookings/new", "Create a booking") }}</td></tr>{% endfor %}
 </tbody></table>
 <div class="mg-foot"><span>{{ items|length }} of {{ match_count }}{% if pages > 1 %} · page {{ page_no }} of {{ pages }}{% endif %}</span>
   {% if pages > 1 %}<span class="mg-pager">{% if page_no > 1 %}<a class="btn sm" href="?{{ page_query }}{{ '&' if page_query }}page={{ page_no - 1 }}">‹ Previous</a>{% endif %}{% if page_no < pages %}<a class="btn sm" href="?{{ page_query }}{{ '&' if page_query }}page={{ page_no + 1 }}">Next ›</a>{% endif %}</span>{% endif %}

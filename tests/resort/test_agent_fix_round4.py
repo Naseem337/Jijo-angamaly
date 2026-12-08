@@ -17,7 +17,7 @@ from test_bot import GUEST, world  # noqa: F401  (world is a fixture)
 from app.resort.agent.prompt import SYSTEM
 from app.resort.agent.state import Enquiry
 from app.resort.agent.tools import RECENT_PAST_DAYS, build_check_in
-from owner_settings import RoomType
+from owner_settings import Property, RoomType
 
 PHOTO_RULE = "Never refuse, never ask for dates first."
 
@@ -89,7 +89,8 @@ def test_more_photos_go_on_with_the_next_free_room_number(pw):  # noqa: F811
     prun(w, "update_enquiry", STAY)  # Room 108 is shown
     prun(w, "send_photos", {"kind": "more"})  # the Family Suite (another free room type)
     result, items, _ = prun(w, "send_photos", {"kind": "more"})
-    assert keys(items)[:2] == ["room_label", "photos:1"] and items[0][1] == "*Room 109 - Deluxe*"
+    # room 108 was shown already: its label still goes first (no photos), then room 109 with its photo
+    assert keys(items)[:3] == ["room_label", "room_label", "photos:1"] and items[1][1] == "*Room 109 - Deluxe*"
 
 
 def test_after_payment_the_own_booking_never_makes_the_room_not_free(pw):  # noqa: F811
@@ -158,21 +159,17 @@ def test_the_new_eval_checks(monkeypatch):
 
 
 def test_a_scenario_can_switch_a_resort_off(monkeypatch):
+    # the switch-off step run_scenario applies to 'closed' resorts; the scratch world has no resorts of its own
     ev = eval_module(monkeypatch)
-    sc = {"id": "x", "closed": ["Kanthalloor"], "turns": [{"guest": "[wait 1h]"}]}
-    seen = {}
-    real = ev.scratch_world
-
-    def spy(llm):
-        w = real(llm)
-        seen["w"] = w
-        return w
-
-    monkeypatch.setattr(ev, "scratch_world", spy)
-    monkeypatch.setattr(ev.ph, "_shrink", lambda data: None)
-    ev.run_scenario(sc, None)
-    props = {p.name: p.active for p in seen["w"].repo.list_properties(active_only=False)}
-    assert props["Vibes Kanthalloor"] is False and props["Pozhiyoram Resort"] is True
+    w = ev.scratch_world(None)
+    w.repo.save_property(Property("Vibes Kanthalloor", city="Munnar", place="Kanthalloor, Munnar", advance_pct=50))
+    w.repo.save_property(Property("Pozhiyoram Resort", city="Alleppey", place="Alleppey", advance_pct=50))
+    for p in w.repo.list_properties(active_only=False):
+        if "kanthalloor" in p.name.lower():
+            p.active = False
+            w.repo.save_property(p)
+    props = {p.name: p.active for p in w.repo.list_properties(active_only=False)}
+    assert props == {"Vibes Kanthalloor": False, "Pozhiyoram Resort": True}
 
 
 def test_the_round_4_scenarios_are_there():

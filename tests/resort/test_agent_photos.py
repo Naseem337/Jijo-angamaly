@@ -51,8 +51,14 @@ def run(w, call, args=None, *, live=True):
     return result, [(i.key, i.text, list(i.refs)) for i in box.sent if i.kind != "marker"], box
 
 
+def core(sent):
+    """The outbox keys without the availability line ('rooms_ok') and the short pause ('wait:N') that a room check now
+    sends first: not what these tests are about."""
+    return [k for k in sent if k != "rooms_ok" and not k.startswith("wait")]
+
+
 def keys(items):
-    return [k for k, _, _ in items]
+    return core(k for k, _, _ in items)
 
 
 def photo_rows(w):
@@ -72,7 +78,7 @@ def test_after_a_room_check_the_owners_order_goes(pw):
     w = pw
     result, items, _ = run(w, "update_enquiry", STAY)
     # the AI writes 'rooms available' and the name ask itself; code sends the glimpse, photos and label in order
-    assert result["sent"] == ["glimpse", "photos:3", "room_label", "photos:2"] and result["next_step"] == "ask_contact"
+    assert core(result["sent"]) == ["glimpse", "photos:3", "room_label", "photos:2"] and result["next_step"] == "ask_contact"
     by = {k: (text, refs) for k, text, refs in items}
     assert by["glimpse"][0] == "Beachfront from ₹4,000 a night in the Deluxe."
     assert by["room_label"][0] == "*Deluxe*"
@@ -85,7 +91,7 @@ def test_the_glimpse_goes_once_and_a_second_check_sends_no_photo_twice(pw):
     w = pw
     run(w, "update_enquiry", STAY)
     result, items, _ = run(w, "update_enquiry", {**STAY, "check_in": "2026-11-20", "check_out": "2026-11-22"})  # new dates
-    assert result["sent"] == [] and result["facts"]["available"]  # glimpse, photos and label once
+    assert core(result["sent"]) == [] and result["facts"]["available"]  # glimpse, photos and label once
     assert photo_rows(w) == w.general + w.refs["deluxe"]
 
 
@@ -93,8 +99,8 @@ def test_a_new_room_after_a_change_gets_only_its_own_photos(pw):
     w = pw
     run(w, "update_enquiry", STAY)
     result, items, _ = run(w, "update_enquiry", {**STAY, "room_picks": [{"room_type": "Family Suite"}]})  # same dates
-    assert result["sent"] == ["room_label", "photos:2"] and result["facts"]["room_picked"] == "Family Suite"
-    assert items[0][1] == "*Family Suite*" and photo_rows(w)[-2:] == w.refs["family"]
+    assert core(result["sent"]) == ["room_label", "photos:2"] and result["facts"]["room_picked"] == "Family Suite"
+    assert next(text for k, text, _ in items if k == "room_label") == "*Family Suite*" and photo_rows(w)[-2:] == w.refs["family"]
 
 
 def test_a_group_split_over_two_room_types_shows_both(pw):
@@ -159,7 +165,7 @@ def test_kind_resort_sends_only_the_general_photos_with_no_label(pw):
     result, items, _ = run(w, "send_photos", {"insist": True, "kind": "resort"})
     assert keys(items) == ["photos:3"] and items[0][2] == w.general
     again, items, _ = run(w, "send_photos", {"insist": True, "kind": "resort"})
-    assert keys(items) == [] and again["facts"]["all_photos_already_sent"]
+    assert keys(items) == ["photos:3"]  # asked again: the resort's photos go again (photos_plan: 'asked again → all again')
 
 
 def test_kind_other_room_says_it_is_free_then_sends_its_photos(pw):
@@ -230,7 +236,7 @@ def test_no_photo_uploaded_at_all_sends_nothing(world):
     w = world  # the plain test world has no photos
     run(w, "update_enquiry", {"place": "Alleppey"})
     result, items, _ = run(w, "send_photos", {"insist": True, "kind": "default"}, live=False)
-    assert result["ok"] and result["sent"] == [] and "no photo has been uploaded" in result["facts"]["info"]
+    assert result["ok"] and core(result["sent"]) == [] and "no photo has been uploaded" in result["facts"]["info"]
 
 
 # --------------------------------------------------------------------------- no resort yet, no dates yet (rules 5 and 6)
@@ -287,7 +293,7 @@ def test_each_photo_and_label_keeps_its_whatsapp_id_so_a_swipe_reply_finds_its_r
 def test_a_dry_run_sends_nothing_and_logs_nothing(pw):
     w = pw
     result, items, _ = run(w, "update_enquiry", STAY, live=False)
-    assert result["sent"][:3] == ["glimpse", "photos:3", "room_label"] and w.wa.sent == [] and photo_rows(w) == []
+    assert core(result["sent"])[:3] == ["glimpse", "photos:3", "room_label"] and w.wa.sent == [] and photo_rows(w) == []
 
 
 # --------------------------------------------------------------------------- audit: the reused helpers read nothing old
@@ -304,14 +310,16 @@ def test_the_change_after_a_link_ignores_the_old_bots_state_and_chat(pw):
     w.repo.add_chat(ChatMessage(GUEST, "in", "My name is Ravi 9999999999, I want 7 rooms in Munnar", w.clock.now(), "text"))
     old = w.repo.list_bookings(phone=GUEST)[0]
     tools = AgentTools(w.bot, GUEST, Outbox(GUEST, dry_run=True))
-    result = tools.update_enquiry({**STAY, "adults": 4})
+    asked = tools.update_enquiry({**STAY, "adults": 4})  # 4 persons: the extra-bed question first
+    assert asked["facts"]["extra_bed_question"] is True and "summary" not in asked["sent"]
+    result = tools.update_enquiry({"place": "Alleppey", "extra_beds": 0})  # the answer: the new summary and link
     texts = {i.key: i.text for i in tools.out.queue}
     assert result["ok"] and result["sent"][-2:] == ["summary", "pay"]
     assert "Asha Menon" in texts["summary"] and "Ravi" not in texts["summary"]  # the held name, not the chat's
     assert "Check in - 10th Nov 26" in texts["summary"] and "27" not in texts["summary"].split("Check out")[0]  # the Enquiry's dates
     assert texts["pay"].startswith("Please pay the advance using this link:")  # English: the Enquiry's language, not 'ml'
     live = [b for b in w.repo.list_bookings(phone=GUEST) if b.status == "hold"]
-    assert len(live) == 1 and live[0].rooms == 2 and live[0].property_id == w.p1.id and live[0].id != old.id
+    assert len(live) == 1 and live[0].rooms == 1 and live[0].property_id == w.p1.id and live[0].id != old.id  # Family Suite
 
 
 def test_a_failed_payment_link_in_a_change_goes_through_the_outbox_not_straight_to_the_guest(pw):
@@ -324,10 +332,11 @@ def test_a_failed_payment_link_in_a_change_goes_through_the_outbox_not_straight_
 
     w.pay.create_payment_link = boom
     tools = AgentTools(w.bot, GUEST, Outbox(GUEST, dry_run=True))
-    result = tools.update_enquiry({**STAY, "adults": 4})
+    tools.update_enquiry({**STAY, "adults": 4})  # the extra-bed question first
+    result = tools.update_enquiry({"place": "Alleppey", "extra_beds": 0})  # the answer: the link is tried
     texts = {i.key: i.text for i in tools.out.queue}
     assert not result["ok"] and "9497861924" in result["facts"]["numbers"]
-    assert [i.key for i in tools.out.queue if i.kind == "text"] == []  # the AI tells the guest
+    assert not [i.key for i in tools.out.queue if i.kind == "text" and i.key in ("summary", "pay")]  # no link text by code
     assert w.wa.to(GUEST) == []  # nothing went to the guest past the outbox (a dry run sends nothing)
     staff = [i for i in tools.out.queue if i.kind == "staff"]  # the team's alert goes through the outbox too
     assert staff and STAFF in staff[0].to and staff[0].text.startswith("Guest needs the team: payment link could not be created")
@@ -344,9 +353,10 @@ def test_a_sold_out_race_in_a_change_tells_the_guest_through_the_outbox(pw):
 
     w.repo.create_hold = taken
     tools = AgentTools(w.bot, GUEST, Outbox(GUEST, dry_run=True))
-    result = tools.update_enquiry({**STAY, "adults": 4})
+    tools.update_enquiry({**STAY, "adults": 4})  # the extra-bed question first
+    result = tools.update_enquiry({"place": "Alleppey", "extra_beds": 0})  # the answer: the link is tried
     texts = {i.key: i.text for i in tools.out.queue}
-    assert not result["ok"] and texts == {} and result["facts"]["problem"]
+    assert not result["ok"] and not ({"summary", "pay"} & set(texts)) and result["facts"]["problem"]
     assert w.wa.to(GUEST) == []
 
 

@@ -39,7 +39,7 @@ def block(w, rt, rooms, check_in=date(2026, 11, 10), check_out=date(2026, 11, 12
 
 
 def assert_shape(result):
-    assert set(result) == {"ok", "facts", "sent", "next_step", "note"}
+    assert {"ok", "facts", "sent", "next_step", "note"} <= set(result)  # results may add keys (already_told, changed)
     assert isinstance(result["ok"], bool) and isinstance(result["facts"], dict) and isinstance(result["sent"], list)
     assert isinstance(result["next_step"], str) and isinstance(result["note"], str)
 
@@ -53,7 +53,8 @@ def test_the_agent_files_never_read_the_guests_words():
         source = Path(module.__file__).read_text(encoding="utf-8")
         assert "import re" not in source and "re.compile" not in source and "re.search" not in source
         assert "re.match" not in source and "re.sub" not in source and "re.findall" not in source
-    assert {x.name for x in TOOLS} == {"update_enquiry", "get_price", "send_photos", "send_map", "create_booking",
+    assert {x.name for x in TOOLS} == {"update_enquiry", "confirm_package", "compare_rooms", "get_add_ons", "get_price",
+                                       "send_photos", "send_details", "owner_answer", "send_map", "create_booking",
                                        "check_payment", "send_payment_link", "my_bookings", "change_name",
                                        "talk_to_owner", "recall_old_chat", "reply", "set_language"}
 
@@ -106,8 +107,8 @@ def test_the_form_has_only_the_missing_lines(world):
     assert result["facts"]["form_lines"] == ["Check out :", "Number of rooms:"]
     assert result["facts"]["missing"] == ["check_out"]
     # the saved persons and check-in are kept: the next call only adds the check-out
-    result, texts, _ = update(world, {"place": "Alleppey", "check_out": "2026-11-12"})
-    assert result["facts"]["available"] and texts == {"room_label": "*Deluxe*"}
+    result, texts, _ = update(world, {"place": "Alleppey", "check_out": "2026-11-12", "rooms": 1})
+    assert result["facts"]["available"] and [k for k in texts if not k.startswith("wait")] == ["rooms_ok", "room_label"]
 
 
 def test_persons_missing_asks_only_for_persons(world):
@@ -153,7 +154,7 @@ def test_available_sends_only_the_room_label_with_the_price_in_facts(world):
     w = world
     result, texts, box = update(w, {**STAY, "adults": 2})
     assert_shape(result)
-    assert result["sent"] == ["room_label"]  # this resort has no glimpse or photos yet; the AI writes the rest
+    assert result["sent"] == ["rooms_ok", "wait:3", "room_label"]  # the availability line, a short pause, the room card
     assert [i.key for i in box.queue] == result["sent"]
     assert result["next_step"] == "ask_contact"
     facts = result["facts"]
@@ -161,7 +162,7 @@ def test_available_sends_only_the_room_label_with_the_price_in_facts(world):
     assert facts["price"] == {"total": 8000, "advance_now": 4000, "balance_at_property": 4000, "per_room_per_night": 4000}
     enq = Enquiry.load(w.repo, GUEST)
     assert enq.checked["available"] and enq.adults == 2 and enq.next_step == "ask_contact"
-    assert enq.rooms is None  # the guest never said a number of rooms
+    assert enq.rooms == 1  # the room count the guest gave (STAY has one room)
 
 
 def test_the_same_stay_again_sends_nothing(world):
@@ -172,9 +173,10 @@ def test_the_same_stay_again_sends_nothing(world):
 
 def test_only_the_persons_changed_gives_the_new_rooms_sentence_and_the_name_ask(world):
     update(world, {**STAY, "adults": 2})
-    result, texts, _ = update(world, {**STAY, "adults": 3})  # 3 adults: 2 rooms by default (2 per room)
-    assert result["sent"] == [] and result["facts"]["fewer_rooms_possible_with_extra_beds"] == 1
-    assert result["facts"]["rooms"] == 2 and result["facts"]["extra_bed_question"] is False
+    result, texts, _ = update(world, {**STAY, "adults": 3})  # the guest's one room now takes 3: a Family Suite
+    assert "rooms_ok" in result["sent"]  # the new rooms sentence goes at once
+    assert result["facts"]["rooms"] == 1 and result["facts"]["rooms_offered"] == "1 Family Suite"
+    assert result["facts"]["extra_bed_question"] is True  # the extra-bed question is asked before the summary
 
 
 def test_new_dates_are_checked_again(world):
@@ -207,7 +209,7 @@ def test_no_number_of_rooms_asks_the_guest_and_picks_none(world):
 
 def test_a_number_of_rooms_the_guest_gave_is_used(world):
     result, texts, _ = update(world, {**STAY, "adults": 3, "rooms": 1})  # fewer rooms: 3 adults in one room
-    assert result["facts"]["rooms"] == 1 and result["facts"]["rooms_offered"] == "1 Deluxe"
+    assert result["facts"]["rooms"] == 1 and result["facts"]["rooms_offered"] == "1 Family Suite"  # Deluxe holds 2 adults
     more, _, _ = update(world, {"place": "Alleppey", "adults": 2, "rooms": 2})
     assert more["facts"]["rooms"] == 2 and more["facts"]["rooms_offered"] == "2 Deluxe"
     assert Enquiry.load(world.repo, GUEST).rooms == 2
@@ -292,16 +294,18 @@ def test_a_change_after_the_link_closes_the_old_link_and_sends_a_new_summary_and
     hold(w)  # the old bot takes a guest to an open link: Deluxe x 1, 10-12 Nov, 2 persons, Asha Menon
     old = w.repo.list_bookings(phone=GUEST)[0]
     assert old.status == "hold" and old.payment_link_id
-    result, texts, _ = update(w, {**STAY, "adults": 4})  # now 4 persons: 2 rooms
+    result, texts, _ = update(w, {**STAY, "adults": 4})  # now 4 persons: the extra-bed question comes first
+    assert_shape(result)
+    assert result["ok"] and result["facts"]["extra_bed_question"] is True and "summary" not in result["sent"]
+    assert w.repo.get_booking(old.id).status == "expired" and old.payment_link_id in getattr(w.pay, "cancelled", [])
+    result, texts, _ = update(w, {"place": "Alleppey", "extra_beds": 0})  # the answer: the new summary and link go
     assert_shape(result)
     assert result["ok"] and result["sent"][-2:] == ["summary", "pay"] and result["next_step"] == "pay"
     assert "rooms_ok" not in texts and "ask_contact" not in texts  # never the name ask: name and mobile are known
     assert texts["summary"].startswith("Following are the glimpse of your enquiry") and "Asha Menon" in texts["summary"]
-    assert "2 Rooms" in texts["summary"] or "Room" in texts["summary"]
     assert texts["pay"].startswith("Please pay the advance using this link:")
-    assert w.repo.get_booking(old.id).status == "expired" and old.payment_link_id in getattr(w.pay, "cancelled", [])
     live = [b for b in w.repo.list_bookings(phone=GUEST) if b.status == "hold"]
-    assert len(live) == 1 and live[0].rooms == 2 and live[0].payment_link_url in texts["pay"]
+    assert len(live) == 1 and live[0].rooms == 1 and live[0].payment_link_url in texts["pay"]
     enq = Enquiry.load(w.repo, GUEST)
     assert enq.booking_id == live[0].id and enq.link_open and enq.next_step == "pay"
 
@@ -341,7 +345,7 @@ def test_get_price_gives_the_amounts_and_follows_the_dashboard_at_once(world):
     update(w, {**STAY, "adults": 2})
     result, texts = price(w)
     assert_shape(result)
-    assert result["ok"] and result["sent"] == [] and texts == {}
+    assert result["ok"] and result["sent"] == ["price"] and "price" in texts  # the price line goes at once
     assert result["facts"]["price"]["per_room_per_night"] == 4000 and result["facts"]["price"]["total"] == 8000
     assert result["facts"]["dates"] == "10 Nov to 12 Nov 2026" and result["facts"]["nights"] == 2
     w.deluxe.base_rate = 5000  # the owner changes the rate in the dashboard

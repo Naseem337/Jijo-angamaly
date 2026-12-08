@@ -21,7 +21,7 @@ def breakdown(w, parts, *, beds=0, ci=CI, co=CO, prop=None):
     quotes = [av.quote(prop, rt, w.repo.list_rate_rules(rt.id), ci, co, n, beds if i == 0 else 0)
               for i, (rt, n) in enumerate(parts)]
     total, advance = sum(q.total for q in quotes), sum(q.advance for q in quotes)
-    cats = [w.bot._room_category(prop, rt, ci, co, n) for rt, n in parts]
+    cats = [w.bot._room_category(prop, rt, ci, co, n, 2) for rt, n in parts]
     text = w.bot._summary_text(prop, parts[0][0], sum(n for _, n in parts), beds, ci, co, quotes[0], 2,
                                total=total, advance=advance, categories=cats)
     return text, total, advance
@@ -91,7 +91,7 @@ def test_without_a_breakdown_the_single_room_line_is_kept(world):
 
 def test_a_breakdown_that_does_not_reconcile_falls_back_to_the_single_room_line(world):
     q = av.quote(world.p1, world.deluxe, world.repo.list_rate_rules(world.deluxe.id), CI, CO, 1)
-    cat = world.bot._room_category(world.p1, world.deluxe, CI, CO, 1)
+    cat = world.bot._room_category(world.p1, world.deluxe, CI, CO, 1, 2)
     cat["rent"] = q.total + 1000  # the rent is more than the backend total: never show such rows
     text = world.bot._summary_text(world.p1, world.deluxe, 1, 0, CI, CO, q, 2, categories=[cat])
     assert "Room Cost - 4,000/Night" in text.splitlines() and "rates" not in text

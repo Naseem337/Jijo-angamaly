@@ -46,7 +46,7 @@ def test_2_a_room_type_with_capacity_not_saved_holds_nobody_and_lists_what_is_mi
 # ----------------------------------------------------------------------------- 3. GST and the invoice prefix are refused when unset
 
 def test_3_a_price_without_a_saved_gst_or_an_invoice_without_a_saved_prefix_is_refused():
-    prop = Property("Resort", gst_pct=None, invoice_prefix="", pricing_basis="room")
+    prop = Property("Resort", gst_pct=None, invoice_prefix="", pricing_basis="room", advance_pct=50)
     rt = RoomType(prop.id, "Deluxe", units=1, base_rate=4000, advance_pct=50, max_adults=2, max_children=1,
                   max_occupancy=3, adults_per_room_default=2)
     d = date(2026, 12, 10)

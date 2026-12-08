@@ -24,11 +24,12 @@ class Property:
     name: str
     city: str = ""
     place: str = ""  # how guests say it: "Kanthalloor, Munnar". Shown in the bot's first question
+    group: str = ""  # the owner's category for this property (free text, e.g. a brand). Bookings can be filtered by it; "" = none
     description: str = ""
     # Owner settings with NO default: "" / None = not saved yet. Anything that needs one refuses with a clear message.
     checkin_time: str = ""  # HH:MM, required before a booking is held
     checkout_time: str = ""  # HH:MM, required before a booking is held
-    advance_pct: int | None = None  # % of the total paid online (property level; packages and room types have their own)
+    advance_pct: int | None = None  # % of every room booking's total paid online, and the one setting all room types use (packages have their own)
     advance_pct_set: bool = False  # True once the owner saved advance_pct in the dashboard (package bookings need it)
     # Adults are persons above this age (owner's rule, set in the dashboard). Children are not asked or counted.
     adult_min_age: int | None = None
@@ -88,8 +89,7 @@ class RoomType:
     amenities: str = ""
     photo_urls: list[str] = field(default_factory=list)
     priority: int | None = None  # owner's offer order: 1 = offered first; None = not saved yet (room not offered)
-    # % of this category's total paid online to confirm. Set in the dashboard per category. None = not set: no payment
-    # link is made for this category until it is (never a default).
+    # Unused since 2026-12-07: the advance % is one setting per property (Property.advance_pct). Kept so stored rows load.
     advance_pct: int | None = None
     room_list: list[str] = field(default_factory=list)  # room numbers in priority order: the first free one is given first
     number_photos: dict[str, list[str]] = field(default_factory=dict)  # room number -> that room's own photos

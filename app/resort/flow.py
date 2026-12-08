@@ -415,7 +415,7 @@ class BookingBot(IdProofMixin, ChatMixin):
                 lang = st.get("lang", "en")
                 if step == (self.repo.last_outbound_text(phone) or "") or spoke:
                     # just above, or right after the AI's words: the short pointer, never the long step twice
-                    step = t("fill_form", lang) if step == self.form_text(st, lang) else t("contact_again", lang) \
+                    step = t("fill_form", lang) if step == self._form_or_none(st, lang) else t("contact_again", lang) \
                         if step == t("ask_contact", lang) else step
                 if step != (self.repo.last_outbound_text(phone) or ""):
                     st["ok_reminded"] = step
@@ -645,7 +645,7 @@ class BookingBot(IdProofMixin, ChatMixin):
             if rt is None:
                 return "The room type of this booking no longer exists"
             try:
-                new_advance = advance_for(rt, total)  # the room category's own saved percentage, never a default
+                new_advance = advance_for(prop, total)  # the property's saved percentage, never a default
             except AdvanceNotConfigured as exc:
                 return str(exc)
         hold = timedelta(minutes=self.config.hold_minutes)

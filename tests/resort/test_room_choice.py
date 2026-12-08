@@ -57,7 +57,7 @@ def test_after_the_payment_link_a_picked_room_gives_a_new_summary_never_the_form
     assert not any(x.startswith(FORM) for x in texts), texts
     assert "2 Bedroom Tiny Kerala Cottage" in summary(w)
     assert "Check in - 13th Jan 27" in summary(w) and "Test Guest" in summary(w)
-    assert "https://rzp.io/" in texts[-1]  # the new link (in the guest's language)
+    assert "https://payments.example/mock/" in texts[-1]  # the new link (in the guest's language)
     if text != "cottage mathi":  # English in, English out (strict rule); 'cottage mathi' is Manglish
         assert texts[-1].startswith("Please pay the advance using this link:"), texts[-1]
     assert booked(w) == ["2 Bedroom Tiny Kerala Cottage"]

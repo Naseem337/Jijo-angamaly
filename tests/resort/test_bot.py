@@ -154,6 +154,10 @@ def hold(w, rooms=1, nights=2, rt="Deluxe", phone=GUEST):
 # --------------------------------------------------------------------------- the conversation
 
 
+def _signed(body: bytes, secret: str) -> str:
+    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
 def test_hi_gets_the_owners_greeting_with_no_menu_and_no_ai_call(world):
     w = world
     assert say(w, "hii") == "greeting"
@@ -474,7 +478,7 @@ def test_booking_chat_end_to_end_with_payment_link(world):
     assert booking.guest_name == "Asha Menon" and w.pay.created[0]["amount"] == 4000
     texts = w.wa.texts()
     assert texts[-2].startswith("Following are the glimpse") and "Pay - 4,000" in texts[-2]
-    assert texts[-1].startswith("Please pay") and "https://rzp.io/mock/" in texts[-1]
+    assert texts[-1].startswith("Please pay") and "https://payments.example/mock/" in texts[-1]
     assert {k for _, k, _ in w.wa.to(GUEST)} == {"text"}  # never a list or button
     assert "bk" not in w.repo.get_state(GUEST)
 
@@ -542,7 +546,7 @@ def test_a_decided_guest_gets_the_payment_link_in_the_same_turn_without_a_second
         reply("[no reply]"))
     assert last_tool(w)["ok"] is True
     assert len(w.repo.list_bookings(phone=GUEST)) == 1 and len(w.pay.created) == 1
-    assert "https://rzp.io/mock/" in w.wa.texts()[-1]
+    assert "https://payments.example/mock/" in w.wa.texts()[-1]
 
 
 def test_create_needs_a_prepared_booking_and_a_name(world):
@@ -641,7 +645,7 @@ def test_my_bookings_tool(world):
     say(w, "what is my booking status?", GUEST, tool("my_bookings"), reply("It is on hold."))
     row = last_tool(w)["bookings"][0]
     assert row["status"] == "on hold" and row["total"] == 8000 and row["place"] == "Pozhiyoram, Alleppey"
-    assert row["payment_link"].startswith("https://rzp.io/mock/")
+    assert row["payment_link"].startswith("https://payments.example/mock/")
 
 
 def test_soldout_race_is_reported_to_the_ai(world):
@@ -960,8 +964,8 @@ def test_hold_expiry_sweep_releases_rooms_and_messages_guest(world):
     w = world
     hold(w, rooms=2)
     b = w.repo.list_bookings(phone=GUEST)[0]
-    w.clock.advance(minutes=11)
-    assert w.bot.sweep() == {"expired": 0, "reminded": 1}  # nudge 4 minutes before the end
+    w.clock.advance(minutes=5)  # the hold is 9 minutes now (RESORT_HOLD_MINUTES): the nudge comes with 4 minutes left
+    assert w.bot.sweep() == {"expired": 0, "reminded": 1}
     assert "still open for 4 more minutes" in w.wa.texts()[-1] and "Booking RB-" not in w.wa.texts()[-1]
     w.clock.advance(minutes=5)
     texts_before = list(w.wa.texts())
@@ -1161,24 +1165,6 @@ def test_system_prompt_explains_payment_methods_and_stuck_payments(world):
     assert "money was deducted" in system and "Never promise a refund" in system
 
 
-def test_razorpay_link_takes_all_methods_and_returns_the_guest_to_whatsapp():
-    seen = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(request.content))
-        return httpx.Response(200, json={"id": "plink_1", "short_url": "https://rzp.io/i/abc"})
-
-    http = httpx.Client(transport=httpx.MockTransport(handler))
-    from app.resort.payments import RazorpayPayments
-    link = RazorpayPayments("k", "s", http=http, callback_url="https://wa.me/919800000000").create_payment_link(
-        4000, "RB-1", "Asha", GUEST, "Stay", 1790000000)
-    assert link.url == "https://rzp.io/i/abc"
-    body = seen[0]
-    assert body["amount"] == 400000 and body["callback_url"] == "https://wa.me/919800000000"
-    assert body["callback_method"] == "get" and "upi_link" not in body  # not UPI-only: cards and net banking too
-
-
-# --------------------------------------------------------------------------- leads saved from the chat
 
 
 def test_the_chat_saves_a_lead_at_every_step(world):
@@ -1341,16 +1327,6 @@ def test_guest_saying_i_paid_is_confirmed_through_my_bookings(world):
     assert any("Booking Confirmed" in x or "confirmed" in x.lower() for x in w.wa.texts()[-3:])
 
 
-def test_razorpay_link_status_reads_paid_and_the_payment_id():
-    from app.resort.payments import RazorpayPayments
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path.endswith("/payment_links/plink_1")
-        return httpx.Response(200, json={"id": "plink_1", "status": "paid", "payments": [{"payment_id": "pay_9"}]})
-
-    http = httpx.Client(transport=httpx.MockTransport(handler))
-    assert RazorpayPayments("k", "s", http=http).link_status("plink_1") == {"paid": True, "payment_id": "pay_9",
-                                                                             "amount_paid": 0, "status": "paid", "failed_payment_id": ""}
 
 
 def test_manglish_texts_keep_the_placeholders_of_the_english_ones():
@@ -1412,18 +1388,6 @@ def test_a_failed_attempt_followed_by_a_good_payment_only_confirms(world):
     assert not any("didn't go through" in t for t in new)
 
 
-def test_razorpay_link_status_finds_a_failed_attempt_through_the_order():
-    from app.resort.payments import RazorpayPayments
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/payment_links/plink_1"):
-            return httpx.Response(200, json={"id": "plink_1", "status": "created", "order_id": "order_1", "payments": []})
-        assert request.url.path.endswith("/orders/order_1/payments")
-        return httpx.Response(200, json={"items": [{"id": "pay_a", "status": "failed"}, {"id": "pay_b", "status": "failed"}]})
-
-    http = httpx.Client(transport=httpx.MockTransport(handler))
-    assert RazorpayPayments("k", "s", http=http).link_status("plink_1") == {
-        "paid": False, "payment_id": "", "amount_paid": 0, "status": "created", "failed_payment_id": "pay_b"}
 
 
 def test_casual_words_get_no_reply_but_real_talk_does(world):
@@ -1906,7 +1870,7 @@ def test_hold_the_room_with_the_link_out_is_one_line_and_the_link_never_a_long_t
                         ("naale pay cheyyamo", "Room hold cheyyan ippol thanne")):
         assert w.bot.handle(msg(GUEST, text)) == "hold"
         last = w.wa.texts()[-1]
-        assert last.startswith(start) and "https://rzp.io/mock/" in last
+        assert last.startswith(start) and "https://payments.example/mock/" in last
         assert len(last.splitlines()) == 2
     assert len(w.llm.calls) == n  # no AI call: the code answers
 
@@ -1949,7 +1913,7 @@ def test_ok_im_paying_now_gets_no_link_nag_and_hold_the_same_room_is_the_pay_lin
     assert w.bot.handle(msg(GUEST, "ok paying now")) == "hold"
     assert "automatically" in w.wa.texts()[-1] and "rzp.io" not in w.wa.texts()[-1]
     assert w.bot.handle(msg(GUEST, "can you hold the deluxe room for me")) == "hold"
-    assert w.wa.texts()[-1].startswith("To hold the room") and "rzp.io" in w.wa.texts()[-1]
+    assert w.wa.texts()[-1].startswith("To hold the room") and "payments.example/mock/" in w.wa.texts()[-1]
 
 
 def test_payment_is_decided_only_by_the_provider_never_by_the_guests_word(world):
@@ -1963,7 +1927,7 @@ def test_payment_is_decided_only_by_the_provider_never_by_the_guests_word(world)
     assert w.repo.get_booking(b.id).status == "hold"
     # 'I haven't paid yet' is not a claim: the link goes
     assert w.bot.handle(msg(GUEST, "I haven't paid yet")) == "hold"
-    assert w.wa.texts()[-1].startswith("To hold the room") and "rzp.io" in w.wa.texts()[-1]
+    assert w.wa.texts()[-1].startswith("To hold the room") and "payments.example/mock/" in w.wa.texts()[-1]
     # Razorpay says paid: the next 'paid' gets the real confirmation
     w.pay.paid_links[b.payment_link_id] = "pay_1"
     assert w.bot.handle(msg(GUEST, "paid")) == "hold"

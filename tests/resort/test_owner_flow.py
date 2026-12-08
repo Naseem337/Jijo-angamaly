@@ -238,13 +238,14 @@ def test_a_room_without_its_own_photos_falls_back_to_the_room_type_photos(live):
     assert _logged(w) == w.general + rt.photo_urls  # 101 has none of its own: the room type's photos
 
 
-def test_old_room_type_photos_move_to_each_room_number(tmp_path):
-    """Owner, 2026-11-19: no photos on the room type; its old photos are copied to each room number, nothing lost."""
+def test_room_type_photos_stay_on_the_type_when_the_app_restarts(tmp_path):
+    """Owner, 2026-11-19 copied the type's photos to every room number; superseded by the 2026-11-27 rule (shared photos
+    belong to the room type, and a room number keeps only its own). A restart changes nothing: nothing is lost or copied."""
     repo = ResortRepo(tmp_path / "m.sqlite3")
     rt = repo.save_room_type(RoomType("P", "Standard", units=2, photo_urls=["a.jpg", "b.jpg"], room_list=["108", "109"],
                                       number_photos={"109": ["own.jpg"]}))
-    moved = ResortRepo(tmp_path / "m.sqlite3").get_room_type(rt.id)  # the move runs when the app starts
-    assert moved.photo_urls == [] and moved.number_photos == {"108": ["a.jpg", "b.jpg"], "109": ["own.jpg"]}
+    restarted = ResortRepo(tmp_path / "m.sqlite3").get_room_type(rt.id)
+    assert restarted.photo_urls == ["a.jpg", "b.jpg"] and restarted.number_photos == {"109": ["own.jpg"]}
 
 
 def _live_setup(w):
@@ -729,7 +730,7 @@ def test_a_change_before_payment_gives_a_new_summary_and_link(live):
         held = [b for b in w.repo.list_bookings(phone=PHONE) if b.status == "hold"]
         assert sum(b.rooms for b in held) == rooms, (text, held)
         assert any(x.startswith("Following are the glimpse of your enquiry") and "Demo Guest" in x for x in new), new
-        assert any("rzp.io" in x for x in new) and not any("Check in :" in x or "name and mobile" in x for x in new)
+        assert any("payments.example/mock/" in x for x in new) and not any("Check in :" in x or "name and mobile" in x for x in new)
     assert all(b.payment_link_url != old_link for b in w.repo.list_bookings(phone=PHONE) if b.status == "hold")
 
 
