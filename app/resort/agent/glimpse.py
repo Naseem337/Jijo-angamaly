@@ -8,6 +8,7 @@ import re
 from datetime import date
 from typing import Any, Callable
 
+from app.resort import packages
 from app.resort.agent import alerts
 
 FAILURE_LINE = "Your payment is received. Our team will send your booking details shortly."
@@ -108,14 +109,12 @@ def package_text(bot: Any, pb: dict[str, Any]) -> str:
     units = len(pb.get("units") or [])
     if units < 1:
         raise GlimpseError("units")
-    is_tent = stay.lower().startswith("tent")  # the owner's stay names are 'Tent' and 'A-Frame'
-    unit_word = ("Tent" if units == 1 else "Tents") if is_tent else stay
     paid = pb.get("paid_amount") or 0
     values = {
         "guest_name": _need(pb.get("guest_name"), "guest_name"), "mobile": fmt_mobile(pb["phone"]),
         "check_in": fmt_date(date.fromisoformat(pb["check_in"])), "check_out": fmt_date(date.fromisoformat(pb["check_out"])),
         "nights": _need(pb.get("nights"), "nights"), "adults": _need(pb.get("adults"), "adults"),
-        "unit_line": f"{units} {unit_word}", "stay_or_room_name": stay,
+        "unit_line": packages.unit_line(stay, units), "stay_or_room_name": stay,
         "meal_line": f"*{prop.meal_plan}*\n" if prop.meal_plan else "",
         "room_cost": fmt_money(pb["total"]), "total": fmt_money(pb["total"]),
         "advance_paid": fmt_money(paid), "balance": fmt_money(pb["total"] - paid),
