@@ -17,6 +17,7 @@
   <div><small>Check-in / out</small><b>{{ p.checkin_time }} · {{ p.checkout_time }}</b></div>
   <div><small>Advance</small><b>{{ p.advance_pct }}%</b></div>
   <div><small>Photos</small><b>{{ p.photo_urls|length }}</b></div>
+  <div><small>Pricing</small><b>{{ 'Per person' if p.pricing == 'per_person' else 'Per room' }}</b></div>
 </div></section>
 <section class="card" id="rooms" data-pricing-only="room" {% if p.pricing == 'per_person' %}hidden{% endif %}>
   <div class="card-head"><h3>Rooms &amp; rates</h3></div>
@@ -35,6 +36,16 @@
 <section class="card hint-card" id="rooms" data-pricing-only="room" {% if p.pricing == 'per_person' %}hidden{% endif %}><h3>Rooms &amp; rates</h3><p class="muted">Save the property first. Then you can add room types, rates and seasonal prices here.</p></section>
 {% endif %}
 
+{# After the property is added, every field below sits behind ONE Edit option (owner, 2026-12-08). A new property shows them all. #}
+{% if not is_new %}<details class="prop-edit"><summary class="btn primary">Edit property details</summary>{% endif %}
+<style>
+.prop-edit{margin:12px 0}.prop-edit>summary{list-style:none;cursor:pointer;display:inline-block}.prop-edit>summary::-webkit-details-marker{display:none}
+.prop-edit .card{box-shadow:none;border:1px solid var(--line);border-radius:6px;margin:12px 0;padding:14px 16px}
+.prop-edit .card>h3{font-size:13px;font-weight:600;text-transform:none;border-bottom:1px solid var(--line);padding-bottom:8px;margin:0 0 12px}
+.prop-edit .field>span,.prop-edit .field>span:first-child{font-size:12px;font-weight:500;color:var(--muted)}
+.prop-edit .field input,.prop-edit .field select,.prop-edit .field textarea{font-size:13px}
+.prop-edit .cols{gap:12px 16px}
+</style>
 <form method="post" action="{{ BASE }}/properties/{{ 'new' if is_new else p.id }}" class="form">{{ csrf_field(csrf) }}
 {# One pricing mode decides which sections show (2026-12-05). Saved in the database; switching is refused while bookings are open. #}
 <section class="card" id="pricing-mode"><h3>Pricing mode</h3>
@@ -129,6 +140,7 @@
   </form>
 </section>
 {% endif %}
+{% if not is_new %}</details>{% endif %}
 {% endblock %}
 {% block scripts %}<script>
 /* Pricing mode (2026-12-05): show the sections of the chosen mode; hide the others. Hidden fields still submit their values. */
