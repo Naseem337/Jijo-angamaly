@@ -77,6 +77,7 @@ class Enquiry:
     bbq_kg: int = 0  # per-person resorts: BBQ kilos the guest asked for (0 = none, never added by code)
     asked: dict[str, int] = field(default_factory=dict)  # field -> how many times code asked for it (e.g. {"stay": 1})
     touched_at: str | None = None  # last time the guest's message reached the enquiry (12 h of silence clears `asked`)
+    closed_booking: str | None = None  # the PAID booking that closed the last enquiry; the next request starts blank (late_pay)
 
     @property
     def active(self) -> bool:
@@ -157,6 +158,11 @@ class Enquiry:
         if self.early_checkin:
             parts.append("early check-in asked")
         lines = ["CURRENT ENQUIRY", " · ".join(parts)]
+        if self.closed_booking and not self.started and not self.place:
+            lines.append("the guest's last booking is PAID and closed: this is a NEW enquiry. Ask the location, the dates "
+                         "and the adults again. Use the old booking's details (in the chat) only when the guest says so "
+                         "(e.g. 'same as before'); never assume them. Booking questions (balance, dates, status) are "
+                         "not a new enquiry.")
         if self.saved_on:
             lines.append(f"SAVED from an earlier chat (last checked {self.saved_on}); availability must be checked "
                          "again. If the guest wants to continue booking: FIRST confirm these saved details in one short "
@@ -200,7 +206,7 @@ class Enquiry:
                 "per_person": self.per_person, "stay_type": self.stay_type, "package_shown": self.package_shown,
                 "package_confirmed": self.package_confirmed,
                 "package_booking_id": self.package_booking_id, "bbq_kg": self.bbq_kg,
-                "asked": self.asked, "touched_at": self.touched_at}
+                "asked": self.asked, "touched_at": self.touched_at, "closed_booking": self.closed_booking}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> Enquiry:
@@ -227,7 +233,8 @@ class Enquiry:
                    package_shown=d.get("package_shown") or None,
                    package_confirmed=bool(d.get("package_confirmed")),
                    package_booking_id=d.get("package_booking_id") or None, bbq_kg=int(d.get("bbq_kg") or 0),
-                   asked={k: int(v) for k, v in (d.get("asked") or {}).items()}, touched_at=d.get("touched_at") or None)
+                   asked={k: int(v) for k, v in (d.get("asked") or {}).items()}, touched_at=d.get("touched_at") or None,
+                   closed_booking=d.get("closed_booking") or None)
 
     @classmethod
     def load(cls, repo: Any, phone: str) -> Enquiry:

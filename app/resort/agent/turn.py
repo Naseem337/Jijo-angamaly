@@ -26,8 +26,10 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
+from app.core.language import reply_language_problem
 from app.providers.llm import ChatMessage
-from app.resort.agent import conversation, guard
+from app.resort import packages
+from app.resort.agent import alerts, conversation, guard
 from app.resort.agent import language as turn_language
 from app.resort.agent import memory
 from app.resort.agent import photo_map
@@ -342,6 +344,11 @@ def run_turn(bot: Any, llm: Any, phone: str, text: str, outbox: Outbox, *, swipe
         if not reply or (removed and LONE_ACK.fullmatch(reply.strip())):
             return refused(removed or ["the reply was empty"])
         found = guard.problems(reply, src)
+        # the reply must be in the language this turn was declared in (2026-12-08: an English guest got Manglish because
+        # the turn kept an older language). Same checker the old bot used; one retry, then the text goes as it is.
+        lang_now = tools.lang.now if tools.lang is not None else ""
+        if reply and lang_now and (lang_wrong := reply_language_problem(reply, lang_now)):
+            found = [*found, lang_wrong]
         if found and not result.retried:  # ONE retry with the reason
             result.retried, result.guard = True, result.guard + found
             flagged[:] = [reply]
@@ -568,7 +575,14 @@ def fallback_line(bot: Any, phone: str, tools: Any, lang: str) -> str:
     if prop is not None and rec and enq.check_in and (rec.get("prop"), rec.get("ci"), rec.get("co")) == (
             prop.id, enq.check_in.isoformat(), enq.check_out.isoformat() if enq.check_out else None):
         return t("group_too_big", lang, free_rooms=rec["free"], max_people=rec["most"], numbers=tools._numbers(prop))
-    return step_line(bot, phone, lang) or "How may I assist you?"
+    line = step_line(bot, phone, lang)
+    if line:
+        return line
+    # no open step to repeat: never the greeting (a stay reply once fell back to 'How may I assist you?', 2026-12-08)
+    enq = Enquiry.load(bot.repo, phone)
+    alerts.dev_alert(bot, f"Agent fallback with no open step to repeat: next_step={enq.next_step} place={enq.place} "
+                          f"stay_type={enq.stay_type} per_person={enq.per_person} phone={phone[-4:]}")
+    return "Could you tell me a little more about what you need?"
 
 
 def emergency_line(bot: Any, phone: str, lang: str) -> str:
@@ -592,6 +606,15 @@ def step_line(bot: Any, phone: str, lang: str) -> str:
         st = dict(bot.repo.get_state(phone) or {})
         st.setdefault("form_place", place)  # the enquiry's place, even when the chat state has none yet
         return bot.form_text(st, lang)
+    if step in ("ask_stay", "confirm_stay"):  # per-person resorts: the open stay question, never the greeting
+        place = Enquiry.load(bot.repo, phone).place
+        prop = bot.repo.get_property(place) if place else None
+        names = [s["name"] for s in packages.enabled_stays(packages.doc_of(prop))] if prop is not None else []
+        if not names:
+            return ""
+        if step == "ask_stay":
+            return f"Which stay would you like: {' or '.join(names)}?"
+        return "Would you like to go ahead with this stay?"
     if step == "ask_rooms":
         return t("ask_rooms", lang)
     if step == "ask_extra_bed":

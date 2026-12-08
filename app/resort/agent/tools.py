@@ -267,7 +267,7 @@ TOOL_SCHEMAS = [
             "guest_asked_contact": {"type": "boolean", "description": "true only when the guest explicitly asks for "
                                     "the team's number or how to contact / call them"},
             "language": LANGUAGE_FIELD},
-         "required": ["text"]}),
+         "required": ["text", "language"]}),
     ToolSpec(
         "recall_old_chat",
         "Only when the guest refers to an EARLIER conversation ('as I told you'). Never for a fresh request. Read only.",
@@ -2123,9 +2123,8 @@ class AgentTools:
             if outcome == "late_rooms_gone":  # paid after our hold ended and the rooms are gone: guest + team told
                 return self._result(True, {"paid": True, "rooms_released": True}, start, enq,
                                     "The guest was told the team will contact them: write nothing more.")
-            if outcome == "paid":
-                enq.paid, enq.link_open = True, False
-                enq.save(repo, phone)
+            if outcome == "paid":  # late_pay closed the enquiry already: the reloaded (blank) one is what the AI sees
+                enq = Enquiry.load(repo, phone)
                 return self._result(True, {"paid": True}, start, enq,
                                     "The confirmation went out by itself: write nothing more.")
             if outcome == "refund_needed":  # paid after the hold ran out and the rooms are gone
