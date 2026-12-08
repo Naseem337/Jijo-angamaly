@@ -292,7 +292,8 @@ def test_check_payment_paid_runs_the_confirmation_flow_through_the_outbox(world)
     assert "Following are the glimpse of your booking" in texts["glimpse"] and "Booking Confirmed" in texts["glimpse"]
     assert w.repo.get_booking(b.id).status == "paid"
     assert "Booking Confirmed" in w.wa.texts(GUEST)[0] and w.wa.texts(GUEST)[1] == "Free cancellation 7 days before."
-    assert Enquiry.load(w.repo, GUEST).paid
+    closed = Enquiry.load(w.repo, GUEST)  # a paid booking closes the enquiry: the next request starts blank
+    assert closed.closed_booking == b.id and closed.place is None and closed.check_in is None
     again, texts, _ = run(w, "check_payment", live=True)  # the guest says 'paid' once more
     assert again["facts"] == {"already_paid": True} and texts == {}
 

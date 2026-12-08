@@ -638,6 +638,16 @@ class AgentTools:
         outs = [m.text for m in self.bot.repo.list_chat(self.phone, limit=20) if m.direction == "out"][-3:]
         return any(near_same(text, o) for o in outs)
 
+    def _stay_in_guest_words(self, doc: dict[str, Any]) -> str:
+        """The enabled stay the guest wrote in this message ('tent', 'a frame', 'tent stay'), by its name or id in one or two
+        words: a fact check against the dashboard, never a reading of intent. '' when none."""
+        words = _words(self.guest_text or "")
+        for size in (2, 1):
+            for i in range(len(words) - size + 1):
+                if hit := packages.stay_for(doc, " ".join(words[i:i + size])):
+                    return hit["name"]
+        return ""
+
     def _paid_no_enquiry(self, enq: Enquiry) -> Any:
         """The guest's latest booking when it is PAID and no new enquiry or open link has started since, else None."""
         latest = next(iter(self.bot.repo.list_bookings(phone=self.phone, limit=1)), None)
@@ -897,6 +907,10 @@ class AgentTools:
             return done(True, facts, SENT_NOTE)
         enq.place = prop.id
         enq.per_person = prop.pricing == PER_PERSON
+        if enq.per_person and not args.get("stay_type") and not enq.stay_type:
+            # the AI did not pass the stay the guest just named: the dashboard's stay names are checked against the guest's words
+            if named := self._stay_in_guest_words(packages.doc_of(prop)):
+                args = {**args, "stay_type": named}
         if enq.per_person and args.get("stay_type"):  # saved as soon as the guest names it, even before the dates
             if hit := packages.stay_for(packages.doc_of(prop), str(args["stay_type"])):
                 enq.stay_type = hit["id"]
@@ -1463,7 +1477,10 @@ class AgentTools:
             enq.save(bot.repo, phone)
             return self._result(True, {"paid": True}, start, enq, "The booking is already paid and confirmed: say so.")
         name = (pb["guest_name"] if pb else "") or str(args.get("guest_name") or "").strip()[:80]
-        mobile = (pb["phone"] if pb else "") or try_normalize_phone(str(args.get("mobile") or "")) or ""
+        raw = str(args.get("mobile") or "").strip()
+        same = raw.lower() in ("same", "this", "this number", "same number", "whatsapp", "same no", "this no")
+        # the booking is keyed by the chat's own number (phone); the mobile is kept as the contact number only
+        mobile = (pb.get("contact_mobile") or pb["phone"]) if pb else (phone if same else try_normalize_phone(raw) or "")
         if not name or not mobile:  # the same guest's booking keeps its name and number; a new one needs both
             return self._result(False, {"missing": [k for k, v in (("name", name), ("mobile", mobile)) if not v]},
                                 start, enq, "Ask the guest for their name and mobile number in one short line, then "
@@ -1471,9 +1488,9 @@ class AgentTools:
         try:
             # Under the guest's database lease (package_booking.confirm): an open booking for these dates is renewed or
             # its open link sent again; otherwise a new hold and link. Nothing is confirmed here.
-            pb, reused = package_booking.confirm(bot, prop, pkg, stay, phone=mobile, guest_name=name,
+            pb, reused = package_booking.confirm(bot, prop, pkg, stay, phone=phone, guest_name=name,
                                                  check_in=enq.check_in, check_out=enq.check_out, adults=enq.adults,
-                                                 bbq_kg=enq.bbq_kg or 0, now=now)
+                                                 bbq_kg=enq.bbq_kg or 0, now=now, contact=mobile)
         except LeaseBusy:
             package_booking.alert(bot, prop, f"A confirmation for {name} ({mobile}) was already being prepared when they "
                                              f"said yes again. Check the booking in the dashboard.")
@@ -2123,9 +2140,8 @@ class AgentTools:
             if outcome == "late_rooms_gone":  # paid after our hold ended and the rooms are gone: guest + team told
                 return self._result(True, {"paid": True, "rooms_released": True}, start, enq,
                                     "The guest was told the team will contact them: write nothing more.")
-            if outcome == "paid":  # late_pay closed the enquiry already: the reloaded (blank) one is what the AI sees
-                enq = Enquiry.load(repo, phone)
-                return self._result(True, {"paid": True}, start, enq,
+            if outcome == "paid":  # late_pay closed the enquiry already; this reply is still the paid one (next_step done)
+                return self._result(True, {"paid": True}, start, Enquiry(paid=True),
                                     "The confirmation went out by itself: write nothing more.")
             if outcome == "refund_needed":  # paid after the hold ran out and the rooms are gone
                 return self._result(True, {"paid": True, "rooms_gone": True,
