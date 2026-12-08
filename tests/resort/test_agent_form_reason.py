@@ -45,7 +45,7 @@ def test_get_price_with_a_place_but_no_dates_returns_the_price_reason(world):
 def test_the_prompt_has_the_three_first_lines_and_the_form_lines_match_i18n():
     assert "Please share these details:" in SYSTEM and "To check the price, please share these details:" in SYSTEM
     assert "To check availability, please share these details:" in SYSTEM
-    assert t("form", "en").split("\n")[2:] == ALL_LINES
+    assert t("form", "en").split("\n")[2:] == [line.replace("6 years", "{age} years") for line in ALL_LINES]  # code fills the age
 
 
 def test_the_tool_schema_offers_the_three_reasons():

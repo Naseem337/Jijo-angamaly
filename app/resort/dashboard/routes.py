@@ -82,8 +82,38 @@ def _names(repo) -> tuple[dict[str, Property], dict[str, RoomType]]:
     return props, rooms
 
 
-def _visible_bookings(repo, auth: Auth, **kw) -> list[Booking]:
-    return [b for b in repo.list_bookings(**kw) if auth.can_see(b.property_id)]
+def _visible_bookings(repo, auth: Auth, category: str = "", **kw) -> list[Booking]:
+    """Every booking the user may see, room bookings and package bookings together (newest first). A category keeps only
+    the properties whose category is that name (the owner's own names, from the property form)."""
+    in_category = {p.id for p in repo.list_properties(False) if p.group == category} if category else None
+    rows = [b for b in repo.list_bookings(**kw) if auth.can_see(b.property_id)]
+    rows += _package_rows(repo, auth, **{k: kw.get(k) for k in ("property_id", "status", "start", "end")})
+    if in_category is not None:
+        rows = [b for b in rows if b.property_id in in_category]
+    return sorted(rows, key=lambda b: b.created_at.timestamp(), reverse=True)
+
+
+def _package_rows(repo, auth: Auth, *, property_id=None, status=None, start=None, end=None) -> list[Booking]:
+    """Kanthalloor-style package bookings (per person, their own table) shown as booking rows, with the same filters as the
+    room bookings. They link to the package booking page; the status and money come from the package record itself."""
+    rows: list[Booking] = []
+    for p in repo.list_properties(False):
+        if (property_id and p.id != property_id) or p.pricing != PER_PERSON or not auth.can_see(p.id):
+            continue
+        for pb in repo.list_package_bookings(p.id):
+            ci, co = date.fromisoformat(pb["check_in"]), date.fromisoformat(pb["check_out"])
+            if (status and pb["status"] != status) or (start and co <= start) or (end and ci >= end):
+                continue
+            b = Booking(p.id, "", pb.get("phone", ""), ci, co, int(pb.get("adults") or 0), 0,
+                        max(1, len(pb.get("units") or [])), int(pb.get("total") or 0), int(pb.get("advance") or 0),
+                        datetime.fromisoformat(pb["created_at"]), status=pb["status"], guest_name=pb.get("guest_name", ""),
+                        paid_at=datetime.fromisoformat(pb["paid_at"]) if pb.get("paid_at") else None,
+                        amount_paid=int(pb.get("paid_amount") or 0))
+            b.id = pb["id"]
+            b.room_label = f"{pb.get('package_name', '')} · {pb.get('stay_name', '')}".strip(" ·")
+            b.package_href = f"{BASE}/properties/{p.id}/package-bookings/{pb['id']}"
+            rows.append(b)
+    return rows
 
 
 # --------------------------------------------------------------------------- static + login
@@ -200,7 +230,7 @@ def _filtered_bookings(repo, auth: Auth, params) -> list[Booking]:
     start, end = _date(params.get("from")), _date(params.get("to"))
     if day:
         start, end = day, day + timedelta(days=1)
-    items = _visible_bookings(repo, auth, property_id=params.get("property_id") or None,
+    items = _visible_bookings(repo, auth, category=params.get("category", ""), property_id=params.get("property_id") or None,
                               status=params.get("status") or None, start=start, end=end, limit=5000)
     if rt := params.get("room_type_id"):
         items = [b for b in items if b.room_type_id == rt]
@@ -224,7 +254,8 @@ def bookings_list(request: Request, auth: Auth = Depends(require_user)):
     every = items if not params.get("status") else _filtered_bookings(repo, auth, {k: v for k, v in params.items() if k != "status"})
     counts = {s: sum(1 for b in every if b.status == s) for s in STATUSES}
     today, now = today_ist(), now_utc()
-    month = [b for b in _visible_bookings(repo, auth, property_id=params.get("property_id") or None, limit=5000)
+    month = [b for b in _visible_bookings(repo, auth, category=params.get("category", ""),
+                                          property_id=params.get("property_id") or None, limit=5000)
              if b.paid_at and b.paid_at.astimezone(IST).date().replace(day=1) == today.replace(day=1)]
     waiting = [b for b in every if b.status == "hold" and av.booking_blocks(b, now)]
     upcoming = [b for b in every if b.status == "paid" and today <= b.check_in <= today + timedelta(days=30)]
@@ -240,6 +271,7 @@ def bookings_list(request: Request, auth: Auth = Depends(require_user)):
     keep = urlencode({k: v for k, v in params.items() if k != "page" and v})
     return page(request, "bookings.html", auth, nav="bookings", items=shown, props=props, rooms=rooms,
                 my_props=auth.properties(repo), statuses=STATUSES, f=params, methods=METHODS, match_count=len(items),
+                categories=sorted({p.group for p in auth.properties(repo) if p.group}, key=str.lower),
                 page_no=page_no, pages=pages, page_query=keep,
                 query=str(request.query_params), collected=sum(b.paid_amount for b in items), counts=counts,
                 total_count=len(every), month_collected=sum(b.paid_amount for b in month),
@@ -1056,7 +1088,7 @@ def _settings_gaps(p: Property) -> list[str]:
     if p.pricing_basis not in ("room", "person"):
         out.append("The charge is not saved: choose per room or per adult. Nothing can be priced until it is.")
     if p.advance_pct is None:
-        out.append("The property advance % is not saved (room types and packages have their own).")
+        out.append("The advance to pay online (%) is not saved: no payment link can be made for any room until it is.")
     if not p.cancel_policy:
         out.append("No cancellation tiers are saved: refunds on cancelled bookings get no suggestion. Add tiers below.")
     if not p.checkin_time or not p.checkout_time:
@@ -1068,9 +1100,26 @@ def _settings_gaps(p: Property) -> list[str]:
 def property_edit(property_id: str, request: Request, auth: Auth = Depends(require_user)):
     repo = get_repo()
     p = _prop(repo, auth, property_id)
+    others = [o for o in repo.list_properties(active_only=False) if o.id != p.id and auth.can_see(o.id)]
     return page(request, "property_form.html", auth, nav="properties", p=p,
                 rooms=repo.list_room_types(property_id, False), is_new=False, captions=_captions(repo),
-                gaps=_settings_gaps(p))
+                gaps=_settings_gaps(p), other_properties=others)
+
+
+@router.post("/properties/{property_id}/copy-terms")
+async def property_copy_terms(property_id: str, request: Request, auth: Auth = Depends(require_user)):
+    """Copies the cancellation tiers and the policy text from another property (owner's request, 2026-12-07).
+    Stored like any other edit, so the owner can change either property afterwards."""
+    f = await form_of(request, auth)
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    src = _prop(repo, auth, f.get("from_property", ""))
+    if src.id == p.id:
+        raise redirect(toast_url(f"{BASE}/properties/{p.id}#copy-terms", "!Choose a different property to copy from"))
+    p.cancel_policy = [dict(r) for r in src.cancel_policy]
+    p.policies = src.policies
+    repo.save_property(p)
+    raise redirect(toast_url(f"{BASE}/properties/{p.id}#payment", f"Cancellation policy copied from {src.name}"))
 
 
 def _captions(repo) -> dict[str, str]:
@@ -1243,6 +1292,7 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     staff = [n for raw in _lines(f.get("staff_numbers", "")) if (n := try_normalize_phone(raw))]
     p.name, p.city, p.address = name, f.get("city", "").strip(), f.get("address", "").strip()
     p.place = f.get("place", "").strip()[:60]
+    p.group = f.get("group", "").strip()[:40]
     p.contact_numbers = [n for raw in _lines(f.get("contact_numbers", "")) if (n := try_normalize_phone(raw))]
     p.extra_bed_rate = _int(f, "extra_bed_rate", 0, 0, 100000)
     p.map_url, p.description, p.policies = f.get("map_url", "").strip(), f.get("description", "").strip(), \
@@ -1260,11 +1310,10 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     p.pricing = mode
     package_mode = mode == PER_PERSON
     advance_raw, gst_raw = str(f.get("advance_pct", "")).strip(), str(f.get("gst_pct", "")).strip()
-    # Package advance is needed only in the per-person mode; a room property keeps its saved value (room types have their own).
-    if package_mode or advance_raw:
-        if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
-            raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Advance to pay online must be a whole number from 1 to 100"))
-        p.advance_pct, p.advance_pct_set = int(advance_raw), True  # saved explicitly: packages book only once this is set
+    # One advance % for the whole property (owner, 2026-12-07): every room type uses it. Packages book only once it is saved.
+    if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
+        raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!Advance to pay online must be a whole number from 1 to 100"))
+    p.advance_pct, p.advance_pct_set = int(advance_raw), True
     if not (gst_raw.isdigit() and 0 <= int(gst_raw) <= 40):
         raise redirect(toast_url(f"{BASE}/properties/{property_id}", "!GST must be a whole number from 0 to 40"))
     p.gst_pct = int(gst_raw)
@@ -1519,11 +1568,6 @@ async def room_save(property_id: str, room_id: str, request: Request, auth: Auth
     rt.max_children = _need_int(f, "max_children", 0, 20, "Max children per room", back)
     rt.max_occupancy = _need_int(f, "max_occupancy", 1, 40, "Max guests per room (total)", back)
     rt.base_rate = _need_int(f, "base_rate", 1, 100_000_000, "Base rate", back)
-    advance_raw = str(f.get("advance_pct", "")).strip()  # per room type; blank or out of range refuses the save
-    if not (advance_raw.isdigit() and 1 <= int(advance_raw) <= 100):
-        raise redirect(toast_url(f"{BASE}/properties/{property_id}/rooms/{room_id}",
-                                 "!Advance to pay online must be a whole number from 1 to 100 for this room type"))
-    rt.advance_pct = int(advance_raw)
     rt.weekend_rate = _int(f, "weekend_rate") if f.get("weekend_rate", "").strip() else None
     rt.description, rt.amenities = f.get("description", "").strip(), f.get("amenities", "").strip()
     rt.priority = _need_int(f, "priority", 1, 99, "Priority", back)

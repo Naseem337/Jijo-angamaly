@@ -56,6 +56,9 @@ def save(client, token, version, pairs):
 PROP = ""
 
 
+ITINERARY = "Day 1\n2:30 PM Check-in\n3:30 PM Trekking\n6:30 PM Return\nDay 2\n12:00 PM Checkout"
+
+
 def editor_pairs(pkg_name="1 Night / 2 Days"):
     """Exactly what the editor sends when nothing was changed (the saved state, in order)."""
     return [
@@ -63,16 +66,7 @@ def editor_pairs(pkg_name="1 Night / 2 Days"):
         ("pk[PK-one][advance_pct]", "50"), ("pk[PK-one][rate][ST-tent]", "1500"),
         ("pk[PK-one][description]", "Two days"), ("pk[PK-one][food]", ""), ("pk[PK-one][inclusions]", ""),
         ("pk[PK-one][exclusions]", ""), ("pk[PK-one][conditions]", ""),
-        ("pk[PK-one][days][DY-1][pos]", "0"), ("pk[PK-one][days][DY-1][title]", "Day 1"),
-        ("pk[PK-one][days][DY-1][items][IT-a][pos]", "0"), ("pk[PK-one][days][DY-1][items][IT-a][name]", "2:30 PM Check-in"),
-        ("pk[PK-one][days][DY-1][items][IT-a][description]", ""),
-        ("pk[PK-one][days][DY-1][items][IT-b][pos]", "1"), ("pk[PK-one][days][DY-1][items][IT-b][name]", "3:30 PM Trekking"),
-        ("pk[PK-one][days][DY-1][items][IT-b][description]", ""),
-        ("pk[PK-one][days][DY-1][items][IT-c][pos]", "2"), ("pk[PK-one][days][DY-1][items][IT-c][name]", "6:30 PM Return"),
-        ("pk[PK-one][days][DY-1][items][IT-c][description]", ""),
-        ("pk[PK-one][days][DY-2][pos]", "1"), ("pk[PK-one][days][DY-2][title]", "Day 2"),
-        ("pk[PK-one][days][DY-2][items][IT-d][pos]", "0"), ("pk[PK-one][days][DY-2][items][IT-d][name]", "12:00 PM Checkout"),
-        ("pk[PK-one][days][DY-2][items][IT-d][description]", ""),
+        ("pk[PK-one][itinerary]", ITINERARY),
         ("st[ST-tent][pos]", "0"), ("st[ST-tent][name]", "Tent"), ("st[ST-tent][kind]", "Tent"), ("st[ST-tent][units]", "15"),
         ("st[ST-tent][min_adults]", "1"), ("st[ST-tent][max_adults]", "3"), ("st[ST-tent][max_children]", ""),
         ("st[ST-tent][description]", "Tent"), ("st[ST-tent][amenities]", "Washroom"), ("st[ST-tent][inclusions]", ""),
@@ -91,12 +85,10 @@ def test_multi_section_edits_save_in_one_request(env):
     PROP = prop.id
     pairs = editor_pairs()
     pairs = replace_pair(pairs, "pk[PK-one][name]", "Lemon Grass Package")
-    pairs = replace_pair(pairs, "pk[PK-one][days][DY-1][items][IT-b][name]", "4:00 PM Bramaram trekking")
+    pairs = replace_pair(pairs, "pk[PK-one][itinerary]", ITINERARY.replace("3:30 PM Trekking", "4:00 PM Bramaram trekking"))
     pairs = replace_pair(pairs, "st[ST-tent][units]", "12")
     pairs = replace_pair(pairs, "bbq[rate_per_kg]", "900")
     pairs = replace_pair(pairs, "bbq[max_kg]", "20")
-    pairs = [p for p in pairs if p[0] != "pk[PK-one][days][DY-1][items][IT-c][name]"] + [
-        ("pk[PK-one][days][DY-1][items][IT-c][name]", "6:30 PM Return")]
     resp = save(client, token, 3, pairs)
     assert resp.status_code == 200 and resp.json()["ok"] is True and resp.json()["version"] == 4
     saved = repo.get_property(prop.id).packages
@@ -112,22 +104,15 @@ def test_added_removed_and_reordered_rows_save_together(env):
     repo, client, token, prop = env
     PROP = prop.id
     pairs = editor_pairs()
-    # reorder: Day 2 first, then Day 1; in Day 1 the checkout item is appended as a new activity; trekking removed
-    pairs = [p for p in pairs if "[IT-b]" not in p[0]]
-    pairs = [(k, {"pk[PK-one][days][DY-2][pos]": "0", "pk[PK-one][days][DY-1][pos]": "1"}.get(k, v)) for k, v in pairs]
-    pairs += [("pk[PK-one][days][new-x1][pos]", "2"), ("pk[PK-one][days][new-x1][title]", "Day 3"),
-              ("pk[PK-one][days][new-x1][items][new-y1][pos]", "0"),
-              ("pk[PK-one][days][new-x1][items][new-y1][name]", "5:00 AM Sunrise trekking"),
-              ("pk[PK-one][days][new-x1][items][new-y1][description]", "")]
-    resp = save(client, token, 3, pairs)
+    # reorder: Day 2 first, then Day 1; a new Day 3 at the end; the trekking line is removed
+    text = "Day 2\n12:00 PM Checkout\nDay 1\n2:30 PM Check-in\n6:30 PM Return\nDay 3\n5:00 AM Sunrise trekking"
+    resp = save(client, token, 3, replace_pair(pairs, "pk[PK-one][itinerary]", text))
     body = resp.json()
     assert body["ok"] is True
-    real_day, real_item = body["ids"]["new-x1"], body["ids"]["new-y1"]
-    assert real_day.startswith("DY-") and real_item.startswith("IT-")
     days = repo.get_property(prop.id).packages["packages"][0]["itinerary"]
     assert [d["title"] for d in days] == ["Day 2", "Day 1", "Day 3"]
     assert [i["name"] for i in days[1]["items"]] == ["2:30 PM Check-in", "6:30 PM Return"]
-    assert days[2]["items"][0]["name"] == "5:00 AM Sunrise trekking" and days[2]["items"][0]["id"] == real_item
+    assert days[2]["items"][0]["name"] == "5:00 AM Sunrise trekking" and days[2]["items"][0]["id"].startswith("IT-")
 
 
 def test_one_invalid_row_saves_nothing(env):
@@ -135,10 +120,10 @@ def test_one_invalid_row_saves_nothing(env):
     global PROP
     PROP = prop.id
     before = repo.get_property(prop.id).packages
-    pairs = replace_pair(editor_pairs(), "pk[PK-one][days][DY-1][items][IT-a][name]", "")
+    pairs = replace_pair(editor_pairs(), "pk[PK-one][itinerary]", "  stray description\nDay 1\n2:30 PM Check-in")
     pairs = replace_pair(pairs, "st[ST-tent][units]", "99")  # a valid change elsewhere must not be saved either
     resp = save(client, token, 3, pairs)
-    assert resp.status_code == 422 and any("needs a name" in e for e in resp.json()["errors"])
+    assert resp.status_code == 422 and any("must come under an activity" in e for e in resp.json()["errors"])
     after = repo.get_property(prop.id)
     assert after.packages == before and after.packages_version == 3
 
@@ -181,8 +166,7 @@ def test_new_package_gets_a_real_id_and_rates_for_existing_stays(env):
     pairs = editor_pairs() + [
         ("pk[new-p2][pos]", "1"), ("pk[new-p2][name]", "2 Nights / 3 Days"), ("pk[new-p2][nights]", "2"),
         ("pk[new-p2][advance_pct]", "50"), ("pk[new-p2][rate][ST-tent]", "3400"), ("pk[new-p2][description]", "Three days"),
-        ("pk[new-p2][days][new-d9][pos]", "0"), ("pk[new-p2][days][new-d9][title]", "Day 1"),
-        ("pk[new-p2][days][new-d9][items][new-i9][pos]", "0"), ("pk[new-p2][days][new-d9][items][new-i9][name]", "2:00 PM Check-in"),
+        ("pk[new-p2][itinerary]", "Day 1\n2:00 PM Check-in"),
     ]
     resp = save(client, token, 3, pairs)
     assert resp.status_code == 200 and resp.json()["ok"]
@@ -199,4 +183,4 @@ def test_editor_page_has_one_save_and_no_per_item_buttons(env):
         assert old not in html, old
     # one "Save package" per package card (it saves the whole editor), and no other save text
     assert html.count("Save package") == html.count('data-act="save-pkg"') >= 2  # the card and the new-package template
-    assert 'name="pk[PK-one][days][DY-1][items][IT-a][name]"' in html  # the activity is an editable field in the editor
+    assert 'name="pk[PK-one][itinerary]"' in html  # the itinerary is one editable text box per package

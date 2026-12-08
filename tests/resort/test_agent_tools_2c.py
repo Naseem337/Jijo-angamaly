@@ -20,7 +20,7 @@ from app.resort.models import ChatMessage
 from app.resort.payments import PaymentError
 
 STAY = {"place": "Alleppey", "check_in": "2026-11-10", "check_out": "2026-11-12", "adults": 2, "rooms": 1}
-SHAPE = {"ok", "facts", "sent", "next_step", "note"}
+SHAPE = {"ok", "facts", "sent", "next_step", "note"}  # core keys; results may add more
 
 
 class Spy:
@@ -125,7 +125,7 @@ def test_a_full_dry_run_turn_with_photos_makes_zero_whatsapp_calls(pw):
     photos = 0
     for name, args in turn:
         result, texts, box = run(w, name, args)
-        assert set(result) == SHAPE
+        assert SHAPE <= set(result)
         photos += sum(1 for i in box.sent if i.kind == "photos")
     assert photos >= 3  # photos really were part of the turn
     assert spy.calls == []  # not one WhatsApp call: no text, no upload, no photo, no label, no staff alert
@@ -184,7 +184,7 @@ def test_sold_out_in_the_agent_path_does_not_read_the_chat_log(world, monkeypatc
 def test_create_booking_with_same_mobile_sends_the_summary_and_the_link(world):
     w = world
     result, texts, _ = book(w, mobile="same")
-    assert set(result) == SHAPE and result["ok"] and result["sent"] == ["summary", "pay"]
+    assert SHAPE <= set(result) and result["ok"] and result["sent"] == ["summary", "pay"]
     assert "Guest - Asha" in texts["summary"] and "98470 12345" in texts["summary"]  # 'same' = the WhatsApp number
     assert texts["pay"].startswith("Please pay the advance using this link:\n")
     b = w.repo.list_bookings(phone=GUEST)[0]
@@ -195,15 +195,17 @@ def test_create_booking_with_same_mobile_sends_the_summary_and_the_link(world):
 
 
 def test_create_booking_with_the_guests_own_number(world):
-    result, texts, _ = book(world, mobile="9876543210")
-    assert result["ok"] and "98765 43210" in texts["summary"]
+    result, texts, _ = book(world, mobile="9876501234")
+    assert result["ok"] and "98765 01234" in texts["summary"]
+    fake, _, _ = book(world, mobile="9876543210")  # a running sequence is a fake number (owner rule, 2026-11-26)
+    assert not fake["ok"] and fake["facts"].get("invalid_mobile")
 
 
 def test_create_booking_without_a_valid_mobile_creates_nothing(world):
     w = world
     run(w, "update_enquiry", STAY)
     bad, texts, _ = run(w, "create_booking", {"guest_name": "Asha", "mobile": "12"})
-    assert not bad["ok"] and "does not look right" in bad["facts"]["problem"] and texts == {}
+    assert not bad["ok"] and bad["facts"].get("invalid_mobile") and "doesn't look right" in bad["note"] and texts == {}
     none, texts, _ = run(w, "create_booking", {"guest_name": "Asha", "mobile": ""})
     assert not none["ok"] and "mobile number" in none["facts"]["problem"] and texts == {}
     assert w.repo.list_bookings(phone=GUEST) == []
@@ -229,7 +231,7 @@ def test_create_booking_for_a_group_over_two_room_types_makes_one_link(world):
 def test_check_payment_with_no_open_link_says_what_is_missing(world):
     w = world
     result, texts, _ = run(w, "check_payment")
-    assert result["ok"] and texts == {} and result["facts"]["reason"] == "no open payment link"
+    assert result["ok"] and texts == {} and result["facts"].get("no_booking") is True
     assert result["next_step"] == "ask_location"
 
 
@@ -441,11 +443,13 @@ def test_recall_old_chat_with_nothing_earlier(world):
 # --------------------------------------------------------------------------- the schemas and the dispatcher
 
 
-def test_there_are_13_schemas_that_say_when_to_use_each_tool():
+def test_there_are_18_schemas_that_say_when_to_use_each_tool():
     names = [x.name for x in TOOL_SCHEMAS]
-    assert names == ["update_enquiry", "get_price", "send_photos", "send_map", "create_booking", "check_payment",
-                     "send_payment_link", "my_bookings", "change_name", "talk_to_owner", "set_language", "reply",
-                     "recall_old_chat"]
+    assert sorted(names) == sorted(["update_enquiry", "confirm_package", "compare_rooms", "get_add_ons", "get_price",
+                                    "send_photos", "send_details", "owner_answer", "send_map", "create_booking",
+                                    "check_payment", "send_payment_link", "my_bookings", "change_name", "talk_to_owner",
+                                    "set_language", "reply", "recall_old_chat"])
+    assert len(names) == len(set(names)) == 18
     assert tools_module.TOOLS is TOOL_SCHEMAS
     for spec in TOOL_SCHEMAS:
         assert 40 < len(spec.description) < 700, spec.name  # WHEN to use it, short (lean requests)
@@ -460,9 +464,10 @@ def test_every_tool_has_a_handler_and_an_unknown_one_is_a_normal_result(world):
     w = world
     for spec in TOOL_SCHEMAS:
         if spec.name != "reply":  # reply() is handled by the turn (turn.py), with the guards
-            assert callable(getattr(AgentTools, spec.name)), spec.name
+            method = {"get_add_ons": "add_ons"}.get(spec.name, spec.name)  # the dispatcher's own name map (tools.call)
+            assert callable(getattr(AgentTools, method)), spec.name
     result, texts, _ = run(w, "no_such_tool")
-    assert set(result) == SHAPE and not result["ok"] and texts == {}
+    assert SHAPE <= set(result) and not result["ok"] and texts == {}
 
 
 def test_every_tool_result_has_the_same_shape_and_no_booking_id_or_link(world):
@@ -477,7 +482,7 @@ def test_every_tool_result_has_the_same_shape_and_no_booking_id_or_link(world):
              ("talk_to_owner", {"reason": "x"}), ("recall_old_chat", {}), ("create_booking", {"mobile": "same"})]
     for name, args in calls:
         result, _, _ = run(w, name, args)
-        assert set(result) == SHAPE and isinstance(result["ok"], bool), name
+        assert SHAPE <= set(result) and isinstance(result["ok"], bool), name
         blob = json.dumps(result)
         assert "RB-" not in blob and not any(i in blob for i in all_booking_ids(w)), name
         assert "rzp.io" not in blob and "http" not in blob, name

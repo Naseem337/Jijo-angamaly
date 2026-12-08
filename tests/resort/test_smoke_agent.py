@@ -245,9 +245,10 @@ def test_adults_alone_do_not_pick_rooms_the_guest_is_asked(world):
     assert res["facts"]["rooms"] == 3
 
 
-def test_never_more_than_3_adults_in_a_room(world):
+def test_four_adults_fit_one_family_suite_as_the_owner_saved_it(world):
+    # the fixture's Family Suite holds 4 adults (max_adults=4), so the guest's 1 room is kept
     res, _ = call(world, "update_enquiry", {**STAY, "adults": 4, "rooms": 1}, said="Alleppey 10-12 nov 4 adults 1 room")
-    assert res["facts"]["rooms"] == 2
+    assert res["facts"]["rooms"] == 1
 
 
 # --------------------------------------------------------------------------- E. the form split from the AI's text
@@ -464,7 +465,7 @@ def test_the_big_group_text_and_alert_go_once(world):
 
 def test_the_big_group_question_is_given_to_the_ai(world):
     res, _ = call(world, "update_enquiry", {**BIG, "rooms": 10}, said="Alleppey 10 to 12 nov 30 people")
-    assert "Do you want to book the available 5 rooms for 15 people?" in res["note"]
+    assert "Do you want to book the available 5 rooms for 16 people?" in res["note"]  # 4+4+4+2+2 from the saved room types
 
 
 def test_accepting_the_free_rooms_books_them(world):
@@ -545,7 +546,7 @@ def test_a_paid_change_goes_to_the_team_with_the_note(world):
 
 def test_p01_name_and_mobile_give_the_summary_then_the_link(world):
     _, sent = book(world)
-    assert keys(sent) == ["summary", "pay"] and "https://rzp.io/mock/" in sent[1][1]
+    assert keys(sent) == ["summary", "pay"] and "https://payments.example/mock/" in sent[1][1]
 
 
 def test_p02_the_ai_never_writes_a_payment_url():
@@ -818,18 +819,24 @@ def _boom(*args, **kwargs):
     raise RuntimeError("boom")
 
 
-def test_a_crash_alerts_the_team_and_answers_the_guest(agent, monkeypatch):
+DEV = "+919000000099"  # a developer number (DEVELOPER_ALERT_PHONES): technical alerts go here, never to staff
+
+
+def test_a_crash_alerts_the_developer_and_answers_the_guest(agent, monkeypatch):
+    monkeypatch.setenv("DEVELOPER_ALERT_PHONES", DEV)
     monkeypatch.setattr(gate, "run_turn", _boom)
     out, texts = say(agent, "hello there")
     assert out == "crashed" and texts == [gate.MOMENT]
-    assert agent.wa.texts(STAFF)[-1] == "Bot error for +91******2345: RuntimeError: boom"
+    assert agent.wa.texts(DEV)[-1].startswith("DEV ALERT") and "Error: RuntimeError: boom" in agent.wa.texts(DEV)[-1]
+    assert not any("boom" in x for x in agent.wa.texts(STAFF))
 
 
 def test_a_second_crash_does_not_alert_again(agent, monkeypatch):
+    monkeypatch.setenv("DEVELOPER_ALERT_PHONES", DEV)
     monkeypatch.setattr(gate, "run_turn", _boom)
     say(agent, "hello")
     say(agent, "hello again")
-    assert sum(x.startswith("Bot error") for x in agent.wa.texts(STAFF)) == 1
+    assert sum(x.startswith("DEV ALERT") for x in agent.wa.texts(DEV)) == 1
 
 
 def test_a_crash_with_a_booking_under_way_sends_the_open_step(agent, monkeypatch):
@@ -851,7 +858,8 @@ def test_a_crash_after_the_reply_went_adds_nothing(agent, monkeypatch):
 
 
 def _more_rooms(w, units):
-    w.repo.save_room_type(RoomType(w.p1.id, "Garden Room", units=units, base_rate=3000))
+    w.repo.save_room_type(RoomType(w.p1.id, "Garden Room", units=units, max_adults=3, max_children=1, max_occupancy=4,
+                                   adults_per_room_default=2, base_rate=3000, advance_pct=50))
 
 
 def test_a_big_group_that_now_fits_hears_good_news_then_the_normal_flow(world):

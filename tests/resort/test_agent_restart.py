@@ -169,7 +169,8 @@ def test_reset_all_deletes_this_testers_bookings_and_memory(agent):
     w.repo.save_booking(b)
     assert send(w, m("reset all")) == "reset_all"
     assert w.wa.texts(GUEST)[-1] == "Reset done." and w.llm.calls[-0:] is not None
-    assert w.repo.list_bookings(phone=GUEST) == [] and w.repo.get_guest(GUEST) is None
+    # the paid booking and its guest record are kept (2026-11-27: the guest record goes only with the last booking); chat goes
+    assert [x.id for x in w.repo.list_bookings(phone=GUEST)] == [b.id] and w.repo.get_guest(GUEST) is not None
     assert w.repo.get_state(GUEST) == {} and [c.text for c in w.repo.list_chat(GUEST)] in ([], ["Reset done."])
 
 

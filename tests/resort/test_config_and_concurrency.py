@@ -37,7 +37,7 @@ def test_1_configured_package_durations_and_property_times_persist(env):
                                 "nights": "3"})
     doc = packages.doc_of(repo.get_property(p2.id))
     assert [pk["nights"] for pk in doc["packages"]] == [3]  # a duration the code never listed, saved as configured
-    client.post(f"{BASE}/properties/{p2.id}", data=_property_form(p2, checkin_time="13:30", checkout_time="10:15",
+    client.post(f"{BASE}/properties/{p2.id}", data=_property_form(p2, checkin_time="13:30", checkout_time="10:15", pricing="per_person",
                                                                   csrf=token))
     saved = repo.get_property(p2.id)
     assert (saved.checkin_time, saved.checkout_time) == ("13:30", "10:15")

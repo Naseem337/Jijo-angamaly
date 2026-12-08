@@ -160,8 +160,15 @@ def test_a_failed_voice_note_gets_voice_problem_and_no_ai(agent):
     assert "timeout" in agent.repo.list_chat(GUEST)[0].text
 
 
-def test_an_unclear_voice_note_is_not_retried(agent):
-    voice = Voice(VoiceResult(problem="unclear"))
+def test_an_unclear_voice_note_is_tried_twice_then_gets_voice_problem(agent):
+    # an empty transcript is tried twice (owner, 2026-11-26); only 'too_long' is never retried
+    voice = Voice(VoiceResult(problem="unclear"), VoiceResult(problem="unclear"))
+    agent.bot._voice_in = lambda: voice
+    assert send(agent, m(kind="audio", media_id="a1")) == "voice_problem" and voice.calls == 2
+
+
+def test_a_too_long_voice_note_is_not_retried(agent):
+    voice = Voice(VoiceResult(problem="too_long"))
     agent.bot._voice_in = lambda: voice
     assert send(agent, m(kind="audio", media_id="a1")) == "voice_problem" and voice.calls == 1
 
@@ -217,8 +224,9 @@ def test_a_full_turn_gate_ai_tools_guard_outbox_in_order(agent):
                tool("get_price"), answer("Yes, there is a pool."))
     assert out == "answered"
     texts = agent.wa.texts()
-    # tools first (the room label; get_price only gives facts), then the AI's reply(), which it wrote after the results
-    assert texts == ["*Deluxe*", "Yes, there is a pool."]
+    # availability line first, then the room details (get_price only gives facts), then the AI's reply() last
+    assert texts[0].startswith("Yes, rooms are available") and texts[1].startswith("*Deluxe*")
+    assert texts[-1] == "Yes, there is a pool."
     assert agent.wa.texts(STAFF) == []
     stored = [r.text for r in agent.repo.list_chat(GUEST) if r.direction == "out"]
     assert stored == texts

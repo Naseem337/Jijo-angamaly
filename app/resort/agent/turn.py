@@ -586,7 +586,12 @@ def step_line(bot: Any, phone: str, lang: str) -> str:
     if step == "ask_location":
         return t("ask_location", lang, towns=towns_or(bot))
     if step == "ask_details":
-        return bot.form_text(bot.repo.get_state(phone), lang)
+        place = Enquiry.load(bot.repo, phone).place
+        if not place:  # the form needs a property: until the location is known, the location question goes
+            return t("ask_location", lang, towns=towns_or(bot))
+        st = dict(bot.repo.get_state(phone) or {})
+        st.setdefault("form_place", place)  # the enquiry's place, even when the chat state has none yet
+        return bot.form_text(st, lang)
     if step == "ask_rooms":
         return t("ask_rooms", lang)
     if step == "ask_extra_bed":

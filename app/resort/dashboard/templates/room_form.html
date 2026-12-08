@@ -14,7 +14,6 @@
   <div><small>Priority</small><b>{{ rt.priority }}</b></div>
   <div><small>Base rate</small><b>{{ rt.base_rate|rupees }}</b></div>
   <div><small>Weekend</small><b>{{ rt.weekend_rate|rupees if rt.weekend_rate else '—' }}</b></div>
-  <div><small>Advance</small><b>{{ (rt.advance_pct ~ '%') if rt.advance_pct is not none else 'NOT SET: no payment link for this room type' }}</b></div>
   <div><small>Max guests</small><b>{{ rt.max_occupancy }}</b></div>
   <div><small>Season prices</small><b>{{ rules|length }}</b></div>
 </div></section>
@@ -39,7 +38,6 @@
 <section class="card"><h3>Price per room per night</h3><div class="cols">
   {{ field("Base rate (₹)", "base_rate", rt.base_rate, "number", attrs='min="0"') }}
   {{ field("Weekend rate (₹)", "weekend_rate", rt.weekend_rate if rt.weekend_rate is not none else '', "number", "Fri and Sat nights", attrs='min="0"') }}
-  {{ field("Advance to pay online (%)", "advance_pct", rt.advance_pct if rt.advance_pct is not none else '', "number", "Required. The share of this room type's total paid online to confirm (1 to 100). Each room type has its own.", attrs='min="1" max="100" required') }}
 </div></section>
 <section class="card"><h3>Details</h3>
   {{ area("Description", "description", rt.description, 3) }}{{ area("Amenities", "amenities", rt.amenities, 2, "e.g. AC, balcony, private pool") }}

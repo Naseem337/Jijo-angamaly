@@ -74,7 +74,8 @@ def test_the_check_out_is_built_from_the_check_in(ci, parts, want):
 
 def test_the_date_fields_say_copy_only_what_the_guest_said():
     props = spec("update_enquiry").parameters["properties"]
-    assert props["check_in"]["description"].startswith("Copy only what the guest said. Never fill month or year yourself.")
+    desc = props["check_in"]["description"]
+    assert "copy only what they said" in desc and "never fill month or year yourself." in desc
     assert props["check_in"]["required"] == ["day"] and "month_given" not in props
 
 
@@ -174,7 +175,7 @@ def test_after_restart_the_ai_sees_its_greeting_and_it_is_not_a_fresh_start(worl
 
 
 @pytest.mark.parametrize("given,saved,want", [("Manglish", "en", "manglish"), ("xx", "manglish", "manglish"),
-                                              (None, "tanglish", "tanglish")])
+                                              (None, "tanglish", "manglish")])  # 'tanglish' is stored as manglish
 def test_a_missing_or_invalid_language_keeps_the_last_one(world, given, saved, want):
     Enquiry(language=saved).save(world.repo, GUEST)
     args = {} if given is None else {"language": given}
@@ -239,10 +240,10 @@ def numbered(w, rt, numbers):
 
 def test_every_offered_room_gets_its_label_even_with_no_photo(world):
     numbered(world, world.deluxe, ["108", "109"])
-    result, sent, box = call(world, "update_enquiry", {**STAY, "adults": 4}, said="Alleppey 10 to 12 nov 4 adults")
+    result, sent, box = call(world, "update_enquiry", {**STAY, "adults": 4, "rooms": 2}, said="Alleppey 10 to 12 nov 4 adults 2 rooms")
     labels = [i.text for i in box.sent if i.key == "room_label"]
     assert labels == ["*Room 108 - Deluxe*", "*Room 109 - Deluxe*"]
-    assert result["next_step"] == "ask_contact" and "rooms_ok" not in result["sent"]
+    assert result["next_step"] == "ask_contact" and result["sent"][0] == "rooms_ok"  # the availability line goes first
 
 
 def test_room_labels_with_different_numbers_are_never_deduped():

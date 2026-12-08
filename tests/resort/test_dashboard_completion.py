@@ -200,6 +200,7 @@ def test_10_room_category_pricing_and_advance_are_unaffected_by_package_settings
     w = world
     setup(w, advance=50)
     rt = w.repo.save_room_type(RoomType(w.p1.id, "Cottage", units=2, base_rate=2000, advance_pct=40))
+    w.repo.save_property(replace(w.repo.get_property(w.p1.id), advance_pct=40))  # the property's one advance %
     prop_p1 = w.repo.get_property(w.p1.id)
     before = av.quote(prop_p1, rt, [], ROOM_CI, ROOM_CO, 1)
     assert (before.total, before.advance, before.advance_pct) == (4000, 1600, 40)

@@ -92,10 +92,11 @@ def test_create_property_and_room_type(env):
     assert prop.staff_numbers == [PHONE] and prop.photo_urls == []  # photos come from the upload gallery
     client.post(f"{BASE}/properties/{prop.id}/rooms/new", data={
         "csrf": token, "name": "Villa", "units": "3", "max_adults": "4", "max_children": "2", "max_occupancy": "6",
-        "base_rate": "9000", "weekend_rate": "11000", "advance_pct": "40", "active": "on",
+        "base_rate": "9000", "weekend_rate": "11000", "active": "on",
         "adults_per_room_default": "2", "priority": "1"})
     rt = repo.list_room_types(prop.id)[0]
-    assert (rt.name, rt.units, rt.base_rate, rt.weekend_rate, rt.advance_pct) == ("Villa", 3, 9000, 11000, 40)
+    assert (rt.name, rt.units, rt.base_rate, rt.weekend_rate) == ("Villa", 3, 9000, 11000)
+    assert repo.get_property(prop.id).advance_pct == 50  # one advance % per property, from the property form
 
 
 def test_manager_sees_only_own_property(env):
@@ -336,3 +337,19 @@ def test_room_types_are_listed_by_priority(env):
     second = repo.save_room_type(RoomType(p1.id, "Suite", units=1, base_rate=9000, priority=1))
     repo.save_room_type(RoomType(**{**rt1.__dict__, "priority": 3}))
     assert [t.id for t in repo.list_room_types(p1.id)][0] == second.id
+
+
+def test_cancellation_policy_can_be_copied_from_another_property(env):
+    repo, app, (p1, p2, *_rest) = env
+    p1.cancel_policy = [{"days_before": 7, "retention_pct": 10}, {"days_before": 3, "retention_pct": 25}]
+    p1.policies = "Bookings are non-transferable."
+    repo.save_property(p1)
+    client, token = login(app)
+    assert client.get(f"{BASE}/properties/{p2.id}").status_code == 200  # the copy form lists Pozhiyoram
+    resp = client.post(f"{BASE}/properties/{p2.id}/copy-terms", data={"csrf": token, "from_property": p1.id})
+    assert resp.status_code in (200, 302, 303)
+    saved = repo.get_property(p2.id)
+    assert saved.cancel_policy == p1.cancel_policy and saved.policies == "Bookings are non-transferable."
+    # copying a property onto itself is refused and changes nothing
+    client.post(f"{BASE}/properties/{p1.id}/copy-terms", data={"csrf": token, "from_property": p1.id})
+    assert repo.get_property(p1.id).cancel_policy == p1.cancel_policy

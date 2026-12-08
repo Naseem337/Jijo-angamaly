@@ -30,7 +30,7 @@ from app.resort.agent.outbox import Outbox
 from app.resort.agent.state import LANGUAGES, Enquiry
 from app.resort.agent.mobile import check as check_mobile
 from app.resort.agent.script import to_latin
-from app.resort.chat import _Turn, _count_name, _money, close_word, display_phone, latin_places
+from app.resort.chat import _Turn, _count_name, _money, close_word, display_phone, latin_places, latin_style
 from app.resort.i18n import status_name, t
 from app.resort.db import DuplicatePackageBooking, LeaseBusy, SoldOut
 from app.core.phone import try_normalize_phone
@@ -146,7 +146,8 @@ TOOL_SCHEMAS = [
         "confirm_package",
         "Per-person resorts (next_step confirm_stay): the guest said yes to the summary. Pass their name and mobile "
         "number as they gave them. Code holds the units, makes the payment link and sends it; reply in one short line.",
-        {"type": "object", "properties": {"guest_name": {"type": "string"}, "mobile": {"type": "string"}}}),
+        {"type": "object", "properties": {"guest_name": {"type": "string"}, "mobile": {"type": "string"},
+                                          "language": LANGUAGE_FIELD}, "required": ["language"]}),
     ToolSpec(
         "compare_rooms",
         "The guest wants a cheaper room / a lower budget / anything cheaper ('cheap room undo?'). This is NOT a discount "
@@ -310,10 +311,16 @@ def _beds_on(booking: Any) -> int:
     return 0
 
 
-def _style(args: dict[str, Any], saved: str) -> str:
-    """The language style the AI passed, any case; missing or not one of LANGUAGES -> the previous turn's (saved)."""
+def _style(args: dict[str, Any], saved: str, guest_text: str = "") -> str:
+    """The language style the AI passed, any case. When the AI passes none (or an invalid one), the guest's latest
+    message decides (chat.latin_style: English words -> en, Manglish words -> manglish), and only a message with no
+    clue keeps the saved style. Live bug 2026-12-07: an English reply after a Manglish one stayed Manglish."""
     said = str(args.get("language") or "").strip().lower()
-    return said if said in LANGUAGES else saved
+    if said in LANGUAGES:
+        return said
+    if guest_text.strip():
+        return latin_style(guest_text, previous=saved)
+    return saved
 
 
 # ------------------------------------------------------------------ dates: the AI copies what the guest said, code builds
@@ -784,7 +791,7 @@ class AgentTools:
                          adults=here)
             fee = prop.early_checkin_rate * part["rooms"] if early else 0
             part_total = q.total + fee
-            part_advance = av.advance_for(part["rt"], part_total) if fee else q.advance  # the category's own percentage
+            part_advance = av.advance_for(prop, part_total) if fee else q.advance  # the property's percentage
             total += part_total
             advance += part_advance
             fee_total += fee
@@ -806,7 +813,7 @@ class AgentTools:
         cur = Enquiry.load(repo, phone)
         if cur.paid:  # a paid stay is over: a new enquiry starts (the language is kept)
             cur = Enquiry(language=cur.language)
-        style = _style(args, cur.language)
+        style = _style(args, cur.language, self.guest_text or "")
         lang = I18N_LANG[style]
         enq = Enquiry.from_dict(cur.to_dict())
         enq.language = style
@@ -1574,7 +1581,7 @@ class AgentTools:
         bot, phone, repo = self.bot, self.phone, self.bot.repo
         start = len(self.out.keys)
         enq = Enquiry.load(repo, phone)
-        style = _style(args, enq.language)
+        style = _style(args, enq.language, self.guest_text or "")
         lang = I18N_LANG[style]
         enq.language = style
         kind, room_type = str(args.get("kind") or "default"), str(args.get("room_type") or "").strip()
@@ -1686,7 +1693,7 @@ class AgentTools:
         bot = self.bot
         if mix:
             bk["mix"] = [{"room_type_id": p["rt"].id, "rooms": p["rooms"], "beds": p["beds"], "total": p["total"],
-                          "advance": p["advance"]} for p in parts]
+                          "advance": p["advance"], "adults": p["adults"]} for p in parts]  # _create_mix prices each part
         scratch = {"lang": lang, "style": enq.language, "turn": 1, "bk": bk, "property_id": prop.id}
         ctx = _Turn(self.phone, scratch, text="", quiet=True)
         beds = sum(p["beds"] for p in parts)
@@ -1730,7 +1737,7 @@ class AgentTools:
         bot, phone, repo = self.bot, self.phone, self.bot.repo
         start = len(self.out.keys)
         enq = Enquiry.load(repo, phone)
-        style = _style(args, enq.language)
+        style = _style(args, enq.language, self.guest_text or "")
         held = bot._held_stay(phone)
         if enq.place and enq.check_in and enq.check_out and enq.adults:
             prop = repo.get_property(enq.place)
@@ -1834,7 +1841,7 @@ class AgentTools:
         repo = bot.repo
         start = len(self.out.keys)
         enq = Enquiry.load(repo, phone)
-        style = _style(args, enq.language)
+        style = _style(args, enq.language, self.guest_text or "")
         lang = I18N_LANG[style]
         held = bot._held_stay(phone)
         if (paid := self._paid_no_enquiry(enq)) is not None:
@@ -1986,7 +1993,7 @@ class AgentTools:
     def _ctx(self, args: dict[str, Any]) -> tuple[int, Enquiry, str, str]:
         """(outbox position, the saved Enquiry with this call's language, language style, i18n language code)."""
         enq = Enquiry.load(self.bot.repo, self.phone)
-        style = _style(args, enq.language)
+        style = _style(args, enq.language, self.guest_text or "")
         enq.language = style
         return len(self.out.keys), enq, style, I18N_LANG[style]
 
@@ -2522,8 +2529,8 @@ class AgentTools:
             return self._mark_told(handler(args or {}), enq, start)
         except av.AdvanceNotConfigured as exc:  # an owner setting is missing, not a crash: the owner is told, the guest waits
             log.warning("Advance not configured: %s", exc)
-            self.bot.alert_staff(f"Booking blocked: {exc}. Save the advance % for this room type in the dashboard "
-                                 "(Rooms and rates); until then guests cannot book it.")
+            self.bot.alert_staff(f"Booking blocked: {exc}. Save the advance % for the property in the dashboard "
+                                 "(Properties > edit > Advance to pay online); until then guests cannot book it.")
             return self._result(False, {"problem": "this room cannot be booked yet", "team_alerted": True}, start, enq,
                                 "Tell the guest in one short line that the team will confirm this booking with them "
                                 "shortly. Never give a price or an advance amount.")

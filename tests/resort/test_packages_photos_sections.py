@@ -75,7 +75,7 @@ def save(client, token, version, pairs):
 PROP_ID = [""]
 
 
-def test_photos_and_custom_sections_save_with_the_package(env, tmp_path):
+def test_photos_save_with_the_package(env, tmp_path):
     repo, client, token, prop = env
     PROP_ID[0] = prop.id
     up = client.post(f"{BASE}/properties/{prop.id}/packages/upload", data={"csrf": token},
@@ -85,20 +85,12 @@ def test_photos_and_custom_sections_save_with_the_package(env, tmp_path):
     pairs = base_pairs([
         ("pk[PK-one][photos][new-ph1][pos]", "1"), ("pk[PK-one][photos][new-ph1][ref]", new_ref),
         ("pk[PK-one][photos][new-ph1][caption]", "Sunrise"),
-        ("sec[_listed]", "1"), ("sec[new-s1][pos]", "0"), ("sec[new-s1][title]", "Things to carry"),
-        ("sec[new-s1][enabled]", "on"),
-        ("sec[new-s1][fields][new-f1][pos]", "0"), ("sec[new-s1][fields][new-f1][label]", "Entry fee"),
-        ("sec[new-s1][fields][new-f1][type]", "price"), ("sec[new-s1][fields][new-f1][value]", "150"),
-        ("sec[new-s1][fields][new-f2][pos]", "1"), ("sec[new-s1][fields][new-f2][label]", "Map"),
-        ("sec[new-s1][fields][new-f2][type]", "image"), ("sec[new-s1][fields][new-f2][value]", new_ref),
     ])
     resp = save(client, token, 1, pairs)
     assert resp.status_code == 200 and resp.json()["ok"], resp.text
     saved = repo.get_property(prop.id).packages
     assert [p["caption"] for p in saved["packages"][0]["photos"]] == ["Cover", "Sunrise"]
-    section = saved["sections"][0]
-    assert section["title"] == "Things to carry" and section["id"] == resp.json()["ids"]["new-s1"]
-    assert [(f["label"], f["value"]) for f in section["fields"]] == [("Entry fee", 150), ("Map", new_ref)]
+    assert saved["sections"] == []  # custom sections were removed from the per-person editor (never kept)
 
 
 def test_photo_upload_refuses_a_file_that_is_not_an_image(env):
@@ -108,16 +100,15 @@ def test_photo_upload_refuses_a_file_that_is_not_an_image(env):
     assert up.status_code == 422 and up.json()["ok"] is False
 
 
-def test_invalid_custom_section_saves_nothing(env):
+def test_invalid_package_saves_nothing(env):
     repo, client, token, prop = env
     PROP_ID[0] = prop.id
     before = repo.get_property(prop.id)
-    pairs = base_pairs([
-        ("pk[PK-one][name]", "Changed name"),  # a valid change elsewhere must not be saved either
-        ("sec[_listed]", "1"), ("sec[new-s1][pos]", "0"), ("sec[new-s1][title]", ""), ("sec[new-s1][enabled]", "on"),
-    ])
+    pairs = base_pairs([("pk[PK-one][photos][new-ph1][pos]", "1")])
+    pairs = [(k, "" if k == "pk[PK-one][name]" else v) for k, v in pairs]  # a blank name refuses the whole save
+    pairs = [(k, "Changed" if k == "pk[PK-one][description]" else v) for k, v in pairs]  # valid change elsewhere
     resp = save(client, token, 1, pairs)
-    assert resp.status_code == 422 and any("needs a title" in e for e in resp.json()["errors"])
+    assert resp.status_code == 422 and any("needs a name" in e for e in resp.json()["errors"])
     after = repo.get_property(prop.id)
     assert after.packages == before.packages and after.packages_version == before.packages_version
 

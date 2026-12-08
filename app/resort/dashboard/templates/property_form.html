@@ -49,6 +49,7 @@
 <section class="card" id="details"><h3>Basics</h3><div class="cols">
   {{ field("Name", "name", p.name, required=True) }}{{ field("City / area", "city", p.city) }}
   {{ field("Place name guests use", "place", p.place, "text", "e.g. Kanthalloor, Munnar", attrs='maxlength="60"') }}
+  {{ field("Category", "group", p.group, "text", "Groups this property in the bookings list. Same name = same category, e.g. the brand or area.", attrs='maxlength="40"') }}
   {{ field("Address", "address", p.address) }}{{ field("Map link", "map_url", p.map_url, "url") }}
   {{ field("Check-in time", "checkin_time", p.checkin_time, "time") }}{{ field("Check-out time", "checkout_time", p.checkout_time, "time") }}
   {{ field("Adults are persons above (years)", "adult_min_age", p.adult_min_age if p.adult_min_age is not none else '', "number", "The owner's age rule. Children are not asked or counted.", attrs='min="1" max="120" required') }}
@@ -82,7 +83,7 @@
 </section>
 
 <section class="card" id="payment"><h3>Payment and cancellation</h3><div class="cols">
-  <div data-pricing-only="per_person" {% if p.pricing != 'per_person' %}hidden{% endif %}>{{ field("Package advance to pay online (%)", "advance_pct", p.advance_pct if p.advance_pct is not none else '', "number", "Package bookings only. Room types set their own advance under Rooms and rates.", attrs='min="1" max="100"') }}</div>
+  <div>{{ field("Advance to pay online (%)", "advance_pct", p.advance_pct if p.advance_pct is not none else '', "number", "Required. The share of every room booking's total paid online to confirm (1 to 100). All room types use this one setting.", attrs='min="1" max="100" required') }}</div>
   <div data-pricing-only="per_person" {% if p.pricing != 'per_person' %}hidden{% endif %}>{{ field("Package payment link time (minutes)", "package_link_minutes", p.package_link_minutes if p.package_link_minutes is not none else '', "number", "Package holds and links end after this many minutes. Empty = package payment links are refused.", attrs='min="1" max="60"') }}</div>
   {{ field("GST (%)", "gst_pct", p.gst_pct if p.gst_pct is not none else '', "number", "Prices already include it. It is split into CGST and SGST on the invoice.", attrs='min="0" max="40"') }}
   {{ field("GSTIN", "gstin", p.gstin, "text", "Shown on invoices", attrs='maxlength="20"') }}
@@ -117,6 +118,17 @@
   {% if not is_new and auth.is_owner %}<button class="btn danger" formaction="{{ BASE }}/properties/{{ p.id }}/delete" data-confirm="Delete this property and its rooms?">Delete</button>{% endif %}
   <button class="btn primary">Save</button></div>
 </form>
+{% if not is_new and other_properties %}
+<section class="card" id="copy-terms"><h3>Copy cancellation policy from another property</h3>
+  <form method="post" action="{{ BASE }}/properties/{{ p.id }}/copy-terms" class="form">{{ csrf_field(csrf) }}
+    <div class="field"><span>Copy from</span>
+      <select name="from_property">{% for o in other_properties %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}</select>
+    </div>
+    <small>Replaces this property's cancellation tiers and policy text with the chosen property's. Save any unsaved changes above first; you can edit the copied terms afterwards.</small>
+    <div class="savebar"><button class="btn">Copy</button></div>
+  </form>
+</section>
+{% endif %}
 {% endblock %}
 {% block scripts %}<script>
 /* Pricing mode (2026-12-05): show the sections of the chosen mode; hide the others. Hidden fields still submit their values. */
