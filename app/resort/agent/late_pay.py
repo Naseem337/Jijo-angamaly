@@ -41,14 +41,29 @@ def mark_paid(bot: Any, *, booking_id: str = "", link_id: str = "", payment_id: 
     b = _booking(bot, booking_id, link_id)
     if b is None:
         return "unknown"
+    if b.status in ("paid", "checked_in", "checked_out"):  # a repeat webhook or check: the confirmation is never sent again
+        return "already_paid"
     if b.status in ("expired", "cancelled") and rooms_gone(bot, b):
         return _late(bot, b, payment_id, out)
     rec = Outbox(b.guest_phone)  # the old flow's texts and staff alerts are collected here first, then sent or handed over
     outcome = bot.mark_paid(booking_id=b.id, link_id=link_id, payment_id=payment_id, out=rec)
     if outcome == "paid":  # once per payment: the booking confirmation replaces the old 'confirmed' text
+        _close_enquiry(bot, b)
         _confirmation(bot, rec, b.id)
     _deliver(bot, rec, out, b)
     return "late_rooms_gone" if outcome == "refund_needed" else outcome
+
+
+def _close_enquiry(bot: Any, b: Any) -> None:
+    """A paid booking closes the guest's enquiry (owner: a paid booking is over). Location, dates, adults, rooms, stay and
+    package are cleared, so the next request starts a NEW enquiry. The guest's name and mobile stay (guest record, phone).
+    An enquiry for another booking that is still on hold is left alone."""
+    from app.resort.agent.state import Enquiry
+    enq = Enquiry.load(bot.repo, b.guest_phone)
+    other = bot.repo.get_booking(enq.booking_id) if enq.booking_id else None
+    if other is not None and other.id != b.id and other.status == "hold":
+        return
+    Enquiry(language=enq.language, closed_booking=b.id).save(bot.repo, b.guest_phone)
 
 
 def _confirmation(bot: Any, rec: Outbox, booking_id: str) -> None:

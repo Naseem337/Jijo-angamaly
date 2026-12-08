@@ -392,12 +392,20 @@ def _loose(text: str) -> str:
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
+def _loose_stay(text: str) -> str:
+    """_loose, and the word 'stay' / 'type' dropped: 'tent stay' = 'Tent', 'a frame stay' = 'A-Frame' (live chat, 2026-12-08)."""
+    words = [_loose(w) for w in text.casefold().replace("-", " ").split()]
+    return "".join(w for w in words if w not in ("stay", "stays", "type"))
+
+
 def stay_for(doc: dict[str, Any], key: str) -> dict[str, Any] | None:
-    """The enabled stay type with this id or name. Case, spaces and dashes are ignored ('a frame' = 'A-Frame')."""
-    wanted = _loose(key)
+    """The enabled stay type with this id or name. Case, spaces, dashes and the word 'stay' are ignored ('a frame stay' =
+    'A-Frame')."""
+    wanted = _loose_stay(key)
     if not wanted:
         return None
-    return next((s for s in enabled_stays(doc) if _loose(s["id"]) == wanted or _loose(s["name"]) == wanted), None)
+    return next((s for s in enabled_stays(doc)
+                 if _loose_stay(s["id"]) == wanted or _loose_stay(s["name"]) == wanted), None)
 
 
 # ----------------------------------------------------------------------------- capacity, allocation, price
