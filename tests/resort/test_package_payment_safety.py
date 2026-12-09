@@ -367,3 +367,20 @@ def test_14_a_failed_payment_check_is_reported_as_unchecked_not_as_not_received(
     result, _ = call(w, "check_payment", {})
     assert result["facts"].get("payment_check_failed") is True
     assert result["facts"].get("payment_received") is None
+
+
+# ----------------------------------------------------------------------------- 15: the same dates, another party
+
+def test_15_a_new_request_for_paid_dates_with_another_party_is_not_called_already_confirmed(world):
+    """After a reset, a new request for the paid dates with a different number of people is not the paid booking."""
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)  # 2 adults
+    confirm(w)
+    pb = w.repo.list_package_bookings(prop(w).id)[0]
+    package_booking.handle_event(w.bot, PaymentEvent("paid", pb["payment_link_id"], pb["id"], "pay_1", TENT_ADVANCE), w.clock.now())
+    result, _ = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": CI.isoformat(), "check_out": CO.isoformat(),
+                                           "adults": 5, "stay_type": "Tent"}, said="dec 13 to 15 , 5 ppl")
+    assert result["facts"].get("paid_party_differs") is True
+    assert not result["facts"].get("already_paid")
+    assert w.repo.get_package_booking(pb["id"])["adults"] == 2  # the paid booking is untouched

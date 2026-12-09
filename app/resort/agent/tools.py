@@ -1360,6 +1360,11 @@ class AgentTools:
         nights = (co - ci).days
         paid = None if enq.companion_of else next((pb for pb in self._paid_packages() if pb["property_id"] == prop.id
                      and pb["check_in"] < co.isoformat() and pb["check_out"] > ci.isoformat()), None)
+        if paid is not None and adults != paid["adults"]:  # the same dates, another party: not the same booking
+            return done(False, {"per_person": True, "paid_party_differs": True, "paid_adults": paid["adults"], "adults": adults},
+                        f"These dates already have a confirmed booking for {paid['adults']} adult(s). Say so in one short line, "
+                        "in the guest's language. If they want to add people, they can say so and a separate booking is "
+                        "started for the extra people (update_enquiry companion=true). Quote no price and create no link.")
         if paid is not None:  # paid and confirmed by the gateway: no summary, blocks, units or link again
             return done(False, {"per_person": True, "already_paid": True, "booking": paid["id"]},
                         "This stay is already paid and confirmed. Reply only \"Your booking is already confirmed ✅\". "
