@@ -455,6 +455,23 @@ class ResortRepo:
                 db.execute(f"DELETE FROM {table}")
         return counts
 
+    def clear_package_bookings(self) -> dict[str, int]:
+        """Every package booking (Kanthalloor, paid or not) and the companion record of every chat that points at one. Chats,
+        guests, properties and settings stay. Owner's delete-all, 2026-12-09."""
+        counts = {}
+        with self._tx() as db:
+            counts["package_bookings"] = db.execute("SELECT COUNT(*) FROM package_bookings").fetchone()[0]
+            db.execute("DELETE FROM package_bookings")
+            rows = db.execute("SELECT phone, data FROM chat_state").fetchall()
+            cleared = 0
+            for row in rows:
+                state = json.loads(row["data"])
+                if state.pop("agent_companion", None) is not None:
+                    cleared += 1
+                    db.execute("UPDATE chat_state SET data=? WHERE phone=?", (json.dumps(state, ensure_ascii=False), row["phone"]))
+            counts["companion_records"] = cleared
+        return counts
+
     def clear_bookings_and_chats(self) -> dict[str, int]:
         """Before a client starts testing: every booking (with its payments, charges, refunds and ID proofs), every
         chat and the bot's memory of each chat. Properties, rooms, photos, guests and users stay."""

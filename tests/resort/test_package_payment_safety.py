@@ -384,3 +384,17 @@ def test_15_a_new_request_for_paid_dates_with_another_party_is_not_called_alread
     assert result["facts"].get("paid_party_differs") is True
     assert not result["facts"].get("already_paid")
     assert w.repo.get_package_booking(pb["id"])["adults"] == 2  # the paid booking is untouched
+
+
+# ----------------------------------------------------------------------------- 16: owner's delete-all removes package bookings
+
+def test_16_clear_package_bookings_removes_them_and_their_companion_records(world):
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)
+    confirm(w)
+    w.repo.set_state(GUEST, {**w.repo.get_state(GUEST), "agent_companion": {"package_booking_id": "PB-x", "adults": 1}})
+    counts = w.repo.clear_package_bookings()
+    assert counts["package_bookings"] == 1 and counts["companion_records"] == 1
+    assert w.repo.list_package_bookings(prop(w).id) == []
+    assert "agent_companion" not in w.repo.get_state(GUEST)

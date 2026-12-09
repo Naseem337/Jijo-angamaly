@@ -999,11 +999,12 @@ async def duplicate_photos_keep(request: Request, auth: Auth = Depends(require_o
 
 @router.post("/delete-all-bookings")
 async def delete_all_bookings(request: Request, auth: Auth = Depends(require_owner)):
-    """Owner only: delete every booking (chats, guests, rooms and settings stay). Needs confirm=DELETE."""
+    """Owner only: delete every booking, room and package (chats, guests, rooms and settings stay). Needs confirm=DELETE."""
     f = await request.form()
     if str(f.get("confirm", "")) != "DELETE":
         raise HTTPException(400, "Type DELETE to confirm")
-    return JSONResponse({"deleted": get_repo().clear_bookings()})
+    repo = get_repo()
+    return JSONResponse({"deleted": repo.clear_bookings(), "package_deleted": repo.clear_package_bookings()})
 
 
 CLEAR_ALL_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
