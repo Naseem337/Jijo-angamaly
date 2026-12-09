@@ -36,7 +36,7 @@ from app.resort.db import DuplicatePackageBooking, LeaseBusy, SoldOut
 from app.core.phone import try_normalize_phone
 from app.resort import package_booking, packages
 from app.resort.models import PER_PERSON, Property, RoomType
-from app.resort.payments import PaymentError
+from app.resort.payments import PaymentError, PaymentEvent
 from app.resort.refunds import cancellation_terms
 
 log = logging.getLogger(__name__)
@@ -1324,6 +1324,12 @@ class AgentTools:
         bot = self.bot
         doc = packages.doc_of(prop)
         nights = (co - ci).days
+        paid = next((pb for pb in self._paid_packages() if pb["property_id"] == prop.id
+                     and pb["check_in"] < co.isoformat() and pb["check_out"] > ci.isoformat()), None)
+        if paid is not None:  # paid and confirmed by the gateway: no summary, blocks, units or link again
+            return done(False, {"per_person": True, "already_paid": True, "booking": paid["id"]},
+                        "This stay is already paid and confirmed. Reply only \"Your booking is already confirmed ✅\". "
+                        "Send nothing else: no summary, no package details, no link.")
         if nights > 2:  # owner: only 1 Night / 2 Days and 2 Nights / 3 Days exist; the 1-night package is sent (no price)
             return self._per_person_long(prop, enq, doc, nights, done, ci, co, adults, args)
         said = str(args.get("stay_type") or "").strip()
@@ -1647,6 +1653,17 @@ class AgentTools:
             facts = self._photos(enq, prop, kind, room_type, lang)
         enq.save(repo, phone)
         return self._result("problem" not in facts, facts, start, enq, note)
+
+    def _package_bookings(self) -> list[dict[str, Any]]:
+        """This chat's package bookings (all properties), keyed by the chat's number."""
+        return [pb for prop in self.bot.repo.list_properties(active_only=False)
+                for pb in self.bot.repo.list_package_bookings(prop.id) if pb["phone"] == self.phone]
+
+    def _package_holds(self) -> list[dict[str, Any]]:
+        return [pb for pb in self._package_bookings() if pb["status"] == "hold" and pb.get("payment_link_id")]
+
+    def _paid_packages(self) -> list[dict[str, Any]]:
+        return [pb for pb in self._package_bookings() if pb["status"] == "paid"]
 
     def _paid_stay(self, enq: Enquiry) -> bool:
         """The guest has a PAID booking for the enquiry's dates (or any upcoming one when no dates are known)."""
@@ -2108,9 +2125,10 @@ class AgentTools:
         start, enq, style, lang = self._ctx(args)
         links = [b for b in repo.list_bookings(status="hold", phone=phone, limit=20)
                  if b.payment_link_id and not (b.group_id and b.group_id != b.id)]
-        if not links:
+        pkg_holds = self._package_holds()
+        if not links and not pkg_holds:
             latest = next(iter(repo.list_bookings(phone=phone, limit=1)), None)
-            if latest is not None and latest.status in ("paid", "checked_in", "checked_out"):
+            if self._paid_packages() or (latest is not None and latest.status in ("paid", "checked_in", "checked_out")):
                 return self._result(True, {"already_paid": True}, start, enq,
                                     "The payment provider confirmed this booking: reply only \"Your booking is already "
                                     "confirmed ✅\".")
@@ -2123,6 +2141,24 @@ class AgentTools:
         if time.monotonic() - last.get(phone, -1e9) < bot.PAY_CHECK_GAP_S:  # just checked: the answer would be the same
             return self._result(True, {"paid": False, "payment_received": False}, start, enq, SENT_NOTE)
         last[phone] = time.monotonic()
+        for pb in pkg_holds:  # Kanthalloor: the gateway decides; a verified payment goes through the one confirmation path
+            try:
+                status = bot.payments.link_status(pb["payment_link_id"])
+            except Exception as exc:
+                log.warning("Payment check failed: %s", exc)
+                continue
+            if not status.get("paid"):
+                continue
+            if self.out.dry_run:
+                self.out.marker("confirmed")
+                return self._result(True, {"paid": True, "applied": False}, start, enq,
+                                    "Dry run: the payment was found but nothing was applied.")
+            package_booking.handle_event(bot, PaymentEvent("paid", pb["payment_link_id"], pb["id"],
+                                                           status.get("payment_id", ""),
+                                                           int(status.get("amount_paid") or 0)), bot.clock.now())
+            return self._result(True, {"paid": True}, start, Enquiry(paid=True),
+                                "The payment is verified by the provider. The confirmation goes out by itself: write "
+                                "nothing more.")
         for b in links:
             try:
                 status = bot.payments.link_status(b.payment_link_id)
