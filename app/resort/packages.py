@@ -453,7 +453,7 @@ def quote(doc: dict[str, Any], prop: Any, pkg: dict[str, Any], stay: dict[str, A
         raise PackageError("the adult age limit is not set in the dashboard (Properties > edit > adults are persons above)")
     rate = rate_for(pkg, stay)
     units, lo, hi = capacity(stay)
-    allocate(adults, units, lo, hi)  # the group must fit the stock at all (the real check is made when holding)
+    unit_count = len(allocate(adults, units, lo, hi))  # the group must fit the stock at all (the real check is made when holding)
     subtotal = rate * adults
     bbq_amount = 0
     bbq_rate = None
@@ -470,8 +470,17 @@ def quote(doc: dict[str, Any], prop: Any, pkg: dict[str, Any], stay: dict[str, A
         raise PackageError(f"the advance percentage for {pkg['name']} has not been saved in the dashboard")
     pct = pkg["advance_pct"]
     advance = round(total * pct / 100)
-    return {"rate_pp": rate, "adults": adults, "subtotal": subtotal, "bbq_kg": bbq_kg, "bbq_rate": bbq_rate,
-            "bbq_amount": bbq_amount, "total": total, "advance_pct": pct, "advance": advance, "balance": total - advance}
+    return {"rate_pp": rate, "adults": adults, "unit_count": unit_count, "subtotal": subtotal, "bbq_kg": bbq_kg,
+            "bbq_rate": bbq_rate, "bbq_amount": bbq_amount, "total": total, "advance_pct": pct, "advance": advance,
+            "balance": total - advance}
+
+
+def unit_line(stay_name: str, units: int) -> str:
+    """'1 Tent', '3 Tents', '2 A-Frame'. The units come from allocate (the adults), never from the guest's words.
+    The owner's stay names are 'Tent' and 'A-Frame'; the A-Frame name is not pluralised."""
+    if stay_name.lower().startswith("tent"):
+        return f"{units} {'Tent' if units == 1 else 'Tents'}"
+    return f"{units} {stay_name}"
 
 
 # ----------------------------------------------------------------------------- guest text
@@ -562,7 +571,7 @@ def summary_text(pkg: dict[str, Any], stay: dict[str, Any], q: dict[str, Any], c
         f"Check in - {check_in:%d %b %Y}", f"Check out - {check_out:%d %b %Y}",
         f"Duration - {_days(pkg['nights'])}",
         f"{q['adults']} Adult{'s' if q['adults'] != 1 else ''} (above {adult_age} years)",
-        f"Package - {pkg['name']}", f"Stay - {stay['name']}",
+        f"Package - {pkg['name']}", f"Stay - {stay['name']}", unit_line(stay["name"], q["unit_count"]),
         f"Per person - {q['rate_pp']:,}", f"Package total - {q['subtotal']:,} ({q['adults']} x {q['rate_pp']:,})",
     ]
     if q["bbq_kg"]:
