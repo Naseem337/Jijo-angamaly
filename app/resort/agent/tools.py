@@ -27,7 +27,7 @@ from app.resort.agent import conversation, holds
 from app.resort.agent import photos_plan as pp
 from app.resort.agent.language import TurnLanguage
 from app.resort.agent.outbox import Outbox
-from app.resort.agent.state import LANGUAGES, Enquiry
+from app.resort.agent.state import LANGUAGES, Enquiry, clear_companion
 from app.resort.agent.mobile import check as check_mobile
 from app.resort.agent.script import to_latin
 from app.resort.chat import _Turn, _count_name, _money, close_word, display_phone, latin_places, latin_style
@@ -849,6 +849,10 @@ class AgentTools:
         repo, today = bot.repo, bot._today()
         start = len(self.out.keys)
         cur = Enquiry.load(repo, phone)
+        if cur.companion_of and cur.package_booking_id is None and cur.touched_at and (
+                datetime.fromisoformat(cur.touched_at) < bot.clock.now() - timedelta(hours=12)):
+            clear_companion(repo, phone)  # a companion that never made a booking and went silent 12 h: the chat is its own again
+            cur = Enquiry.load(repo, phone)
         if args.get("companion") and cur.companion_of is None and (companion := self._start_companion(cur)) is not None:
             cur = companion  # a companion enquiry: the paid enquiry is never written to from here on
         if cur.paid:  # a paid stay is over: a new enquiry starts (the language is kept)
@@ -2186,11 +2190,13 @@ class AgentTools:
         if time.monotonic() - last.get(phone, -1e9) < bot.PAY_CHECK_GAP_S:  # just checked: the answer would be the same
             return self._result(True, {"paid": False, "payment_received": False}, start, enq, SENT_NOTE)
         last[phone] = time.monotonic()
+        checks_failed: list[Any] = []  # the provider could not be asked about these properties
         for pb in pkg_holds:  # Kanthalloor: the gateway decides; a verified payment goes through the one confirmation path
             try:
                 status = bot.payments.link_status(pb["payment_link_id"])
             except Exception as exc:
                 log.warning("Payment check failed: %s", exc)
+                checks_failed.append(pb["property_id"])
                 continue
             if not status.get("paid"):
                 continue
@@ -2209,6 +2215,7 @@ class AgentTools:
                 status = bot.payments.link_status(b.payment_link_id)
             except Exception as exc:  # the provider being slow must never stop the guest being answered
                 log.warning("Payment check failed: %s", exc)
+                checks_failed.append(b.property_id)
                 continue
             if not status.get("paid"):
                 continue
@@ -2230,6 +2237,15 @@ class AgentTools:
                                     "Give the team's numbers with reply(). Never promise a refund.")
             return self._result(True, {"paid": True, "already_confirmed": True}, start, enq,
                                 "The booking was already confirmed: say nothing more.")
+        if checks_failed:  # the provider could not be asked: this is NOT 'no payment', so the guest is not told it is missing
+            for prop_id in dict.fromkeys(checks_failed):
+                if (prop := repo.get_property(prop_id)) is not None:
+                    package_booking.alert(bot, prop, "A guest says they paid, but the payment provider could not be checked "
+                                                     "just now. Check the booking in Cashfree.")
+            return self._result(True, {"paid": False, "payment_check_failed": True}, start, enq,
+                                "The payment provider could not be checked just now. Say in one short line that you are "
+                                "checking and the booking is confirmed automatically once the payment shows. Never say the "
+                                "payment was not received. Never say it is confirmed.")
         return self._result(True, {"paid": False, "payment_received": False}, start, enq,
                             SENT_NOTE + " Never say it is confirmed.")
 

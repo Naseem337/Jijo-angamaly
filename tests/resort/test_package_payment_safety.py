@@ -328,3 +328,42 @@ def test_12_a_companion_after_a_paid_booking_gets_its_own_booking_and_the_paid_o
     assert companion["companion_of"] == pb["id"] and companion["adults"] == 1
     assert companion["advance"] == 1700  # 50 % of one Tent adult (3,400)
     assert companion["status"] == "hold" and companion["payment_link_id"]
+
+
+# ----------------------------------------------------------------------------- 13: a cancelled companion ends its record
+
+def test_13_cancelling_a_companion_booking_clears_its_companion_record(world):
+    """The companion record must not outlive its booking: the guest's next message is the chat's own again."""
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)
+    confirm(w)
+    pb = w.repo.list_package_bookings(prop(w).id)[0]
+    package_booking.handle_event(w.bot, PaymentEvent("paid", pb["payment_link_id"], pb["id"], "pay_1", TENT_ADVANCE), w.clock.now())
+    call(w, "update_enquiry", {"companion": True, "adults": 1, "stay_type": "Tent", "companion_separate": True})
+    cres, _ = call(w, "confirm_package", {"guest_name": "Ravi", "mobile": "+919000000003"})
+    assert cres.get("ok"), cres
+    companion = next(b for b in w.repo.list_package_bookings(prop(w).id) if b["id"] != pb["id"])
+    assert "agent_companion" in w.repo.get_state(GUEST)
+
+    package_booking.cancel(w.bot, companion["id"], w.clock.now())
+
+    assert "agent_companion" not in w.repo.get_state(GUEST)
+    assert w.repo.get_package_booking(pb["id"])["status"] == "paid"  # the paid booking is untouched
+
+
+# ----------------------------------------------------------------------------- 14: an unchecked payment is not 'not received'
+
+def test_14_a_failed_payment_check_is_reported_as_unchecked_not_as_not_received(world):
+    from app.resort.payments import PaymentError
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)
+    confirm(w)  # an open hold with its payment link
+
+    def provider_down(link_id):
+        raise PaymentError("Cashfree HTTP 404")
+    w.bot.payments.link_status = provider_down
+    result, _ = call(w, "check_payment", {})
+    assert result["facts"].get("payment_check_failed") is True
+    assert result["facts"].get("payment_received") is None

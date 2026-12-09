@@ -293,14 +293,20 @@ def mark_paid(bot: Any, booking_id: str, link_id: str, payment_id: str, amount: 
     return "paid"
 
 
+def end_companion(bot: Any, pb: dict[str, Any]) -> None:
+    """A companion's booking has ended (paid, expired or cancelled): its companion record is removed, so the guest's next
+    message is the chat's own again. A companion record for another booking is left alone."""
+    from app.resort.agent.state import clear_companion
+    if pb.get("companion_of"):
+        clear_companion(bot.repo, pb["phone"], pb["id"])
+
+
 def _close_enquiry(bot: Any, pb: dict[str, Any]) -> None:
     """Same as the room bookings (agent/late_pay.py): location, dates, adults and stay are cleared; the chat's name and
     number stay. Keyed by the chat's number, which is the package booking's phone."""
-    from app.resort.agent.state import COMPANION_KEY, Enquiry
+    from app.resort.agent.state import Enquiry
     if pb.get("companion_of"):  # a companion's booking is paid: only its own record goes; the paid enquiry is untouched
-        state = bot.repo.get_state(pb["phone"])
-        state.pop(COMPANION_KEY, None)
-        bot.repo.set_state(pb["phone"], state)
+        end_companion(bot, pb)
         return
     enq = Enquiry.load(bot.repo, pb["phone"])
     Enquiry(language=enq.language, closed_booking=pb["id"]).save(bot.repo, pb["phone"])
@@ -335,6 +341,7 @@ def handle_event(bot: Any, event: Any, now: datetime) -> str:
                 pb["status"], pb["updated_at"] = "expired", now.isoformat()
                 pb["history"].append(f"link {event.kind}: hold released")
                 bot.repo.save_package_booking(pb)
+                end_companion(bot, pb)
             return f"link {event.kind}"
     except LeaseBusy:  # never dropped silently: the developer is told to check it in Cashfree
         from app.resort.agent import alerts  # technical: the developer channel
@@ -370,7 +377,8 @@ def release_holds(bot: Any, now: datetime) -> int:
                     except PaymentError as exc:
                         _defer_release(bot, pb, f"its payment link could not be confirmed closed ({exc})", now)
                         continue
-                if bot.repo.expire_package_hold(booking_id, now) is not None:
+                if (expired := bot.repo.expire_package_hold(booking_id, now)) is not None:
+                    end_companion(bot, expired)
                     released += 1
         except LeaseBusy:
             continue
@@ -411,6 +419,7 @@ def cancel(bot: Any, pb_id: str, now: datetime) -> str:
         pb.update(status="cancelled", updated_at=now.isoformat(), units=[], occupancy=[])
         pb["history"].append("cancelled by the owner")
         bot.repo.save_package_booking(pb)
+        end_companion(bot, pb)
         return "cancelled"
 
 

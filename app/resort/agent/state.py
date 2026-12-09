@@ -251,3 +251,14 @@ class Enquiry:
         state = repo.get_state(phone)
         state[COMPANION_KEY if self.companion_of else STATE_KEY] = self.to_dict()
         repo.set_state(phone, state)
+
+
+def clear_companion(repo: Any, phone: str, booking_id: str | None = None) -> None:
+    """Remove the companion record of this chat. With a booking id, only when the record belongs to that booking (a newer
+    companion record is left alone). Without one, the record is removed whatever its booking."""
+    state = repo.get_state(phone)
+    record = state.get(COMPANION_KEY)
+    if record is None or (booking_id and record.get("package_booking_id") != booking_id):
+        return
+    state.pop(COMPANION_KEY, None)
+    repo.set_state(phone, state)
