@@ -296,3 +296,35 @@ def test_11_a_mobile_given_at_confirmation_replaces_the_saved_contact(world):
     bookings = w.repo.list_package_bookings(prop(w).id)
     assert [b["contact_mobile"] for b in bookings] == ["+919000000002"]
     assert bookings[0]["phone"] == GUEST  # the chat's own number is still the booking's key
+
+
+# ----------------------------------------------------------------------------- 12: a companion after a paid booking
+
+def test_12_a_companion_after_a_paid_booking_gets_its_own_booking_and_the_paid_one_is_untouched(world):
+    """Guest booked 2 adults (Tent) and paid; a friend is added. The friend gets a companion enquiry (1 adult) and their own
+    booking and advance. The paid booking keeps its adults, units, link and status."""
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)  # 2 adults, Tent, the first summary
+    confirm(w)
+    pb = w.repo.list_package_bookings(prop(w).id)[0]
+    paid = package_booking.handle_event(w.bot, PaymentEvent("paid", pb["payment_link_id"], pb["id"], "pay_1", TENT_ADVANCE),
+                                        w.clock.now())
+    assert paid == "paid"
+    before = w.repo.get_package_booking(pb["id"])
+
+    result, _ = call(w, "update_enquiry", {"companion": True, "adults": 1, "stay_type": "Tent"})
+    assert result["facts"].get("paid_unit_room") == 1  # the paid Tent (2 of 3) still has room: join or separate is asked first
+    call(w, "update_enquiry", {"companion": True, "adults": 1, "stay_type": "Tent", "companion_separate": True})
+    cres, _ = call(w, "confirm_package", {"guest_name": "Ravi", "mobile": "+919000000003"})
+    assert cres.get("ok"), cres
+
+    bookings = {b["id"]: b for b in w.repo.list_package_bookings(prop(w).id)}
+    assert len(bookings) == 2
+    after = bookings[pb["id"]]
+    assert after["status"] == "paid" and after["adults"] == 2 and after["units"] == before["units"]
+    assert after["payment_link_id"] == before["payment_link_id"] and after["paid_amount"] == before["paid_amount"]
+    companion = next(b for b in bookings.values() if b["id"] != pb["id"])
+    assert companion["companion_of"] == pb["id"] and companion["adults"] == 1
+    assert companion["advance"] == 1700  # 50 % of one Tent adult (3,400)
+    assert companion["status"] == "hold" and companion["payment_link_id"]

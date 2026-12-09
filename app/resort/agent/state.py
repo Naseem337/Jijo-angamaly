@@ -12,6 +12,8 @@ from datetime import date
 from typing import Any
 
 STATE_KEY = "agent"
+# A companion enquiry (a second person added after a paid booking): its own record, so the paid enquiry is never changed.
+COMPANION_KEY = "agent_companion"
 LANGUAGES = ("en", "manglish", "tanglish", "hinglish")
 
 # What the guest or the AI should do next. `check` is the one value beyond the design's list: everything is known but
@@ -77,6 +79,7 @@ class Enquiry:
     bbq_kg: int = 0  # per-person resorts: BBQ kilos the guest asked for (0 = none, never added by code)
     asked: dict[str, int] = field(default_factory=dict)  # field -> how many times code asked for it (e.g. {"stay": 1})
     touched_at: str | None = None  # last time the guest's message reached the enquiry (12 h of silence clears `asked`)
+    companion_of: str | None = None  # the PAID package booking this companion enquiry belongs to (its adults are only the companion)
     closed_booking: str | None = None  # the PAID booking that closed the last enquiry; the next request starts blank (late_pay)
 
     @property
@@ -206,7 +209,8 @@ class Enquiry:
                 "per_person": self.per_person, "stay_type": self.stay_type, "package_shown": self.package_shown,
                 "package_confirmed": self.package_confirmed,
                 "package_booking_id": self.package_booking_id, "bbq_kg": self.bbq_kg,
-                "asked": self.asked, "touched_at": self.touched_at, "closed_booking": self.closed_booking}
+                "asked": self.asked, "touched_at": self.touched_at, "closed_booking": self.closed_booking,
+                "companion_of": self.companion_of}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> Enquiry:
@@ -234,14 +238,16 @@ class Enquiry:
                    package_confirmed=bool(d.get("package_confirmed")),
                    package_booking_id=d.get("package_booking_id") or None, bbq_kg=int(d.get("bbq_kg") or 0),
                    asked={k: int(v) for k, v in (d.get("asked") or {}).items()}, touched_at=d.get("touched_at") or None,
-                   closed_booking=d.get("closed_booking") or None)
+                   closed_booking=d.get("closed_booking") or None,
+                   companion_of=d.get("companion_of") or None)
 
     @classmethod
     def load(cls, repo: Any, phone: str) -> Enquiry:
-        return cls.from_dict(repo.get_state(phone).get(STATE_KEY))
+        state = repo.get_state(phone)
+        return cls.from_dict(state.get(COMPANION_KEY) or state.get(STATE_KEY))
 
     def save(self, repo: Any, phone: str) -> None:
         """Writes only the `agent` key; every other key of the guest's state (the old bot's) stays as it is."""
         state = repo.get_state(phone)
-        state[STATE_KEY] = self.to_dict()
+        state[COMPANION_KEY if self.companion_of else STATE_KEY] = self.to_dict()
         repo.set_state(phone, state)

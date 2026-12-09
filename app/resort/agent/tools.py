@@ -106,6 +106,12 @@ TOOL_SCHEMAS = [
                                                          "'A-Frame' or 'Tent' as the resort lists them. Any clear wording "
                                                          "for it counts ('a frame', 'aframe', 'tent'). Pass it on any message "
                                                          "where the guest names one, even if no question was asked."},
+            "companion": {"type": "boolean", "description": "true only when the guest has a PAID booking and says someone "
+                          "else is coming (a friend, a family member) or asks to add a person: a separate enquiry for that "
+                          "person starts from the paid booking's place and dates. Pass the companion's own adults (1 for one "
+                          "friend) and the companion's stay; never change the paid party."},
+            "companion_separate": {"type": "boolean", "description": "companion only: true when the guest chose a SEPARATE "
+                                   "unit for the companion (not the paid unit). Pass it after the join-or-separate question."},
             "stay_reply_unclear": {"type": "boolean", "description": "true only when the guest answered the stay question "
                                    "with something unclear ('ok', 'hmm', 'maybe'): code then asks once more in another "
                                    "form. Never for a stay name."},
@@ -816,11 +822,34 @@ class AgentTools:
 
     # ------------------------------------------------------------------ update_enquiry
 
+    def _start_companion(self, cur: Enquiry) -> Enquiry | None:
+        """A companion enquiry for this chat's latest PAID package booking: same place and dates, one adult (the companion).
+        Saved under its own key; the paid enquiry is not touched. None when the guest has no paid package booking."""
+        today = self.bot._today()
+        paid = [pb for pb in self._paid_packages() if pb["check_out"] >= today.isoformat()]
+        if not paid:
+            return None
+        pb = max(paid, key=lambda b: b["check_in"])
+        companion = Enquiry(language=cur.language, place=pb["property_id"], check_in=date.fromisoformat(pb["check_in"]),
+                            check_out=date.fromisoformat(pb["check_out"]), adults=1, per_person=True,
+                            companion_of=pb["id"])
+        companion.save(self.bot.repo, self.phone)
+        return companion
+
+    def _paid_room(self, paid_pb: dict[str, Any], stay: dict[str, Any]) -> int:
+        """Adults the PAID booking's own unit(s) can still take (max per unit minus those already in it), for its stay only."""
+        if paid_pb["stay_id"] != stay["id"]:
+            return 0
+        hi = packages.capacity(stay)[2]
+        return sum(max(0, hi - occ) for occ in (paid_pb.get("occupancy") or []))
+
     def update_enquiry(self, args: dict[str, Any]) -> dict[str, Any]:
         bot, phone = self.bot, self.phone
         repo, today = bot.repo, bot._today()
         start = len(self.out.keys)
         cur = Enquiry.load(repo, phone)
+        if args.get("companion") and cur.companion_of is None and (companion := self._start_companion(cur)) is not None:
+            cur = companion  # a companion enquiry: the paid enquiry is never written to from here on
         if cur.paid:  # a paid stay is over: a new enquiry starts (the language is kept)
             cur = Enquiry(language=cur.language)
         style = _style(args, cur.language, self.guest_text or "")
@@ -1324,7 +1353,7 @@ class AgentTools:
         bot = self.bot
         doc = packages.doc_of(prop)
         nights = (co - ci).days
-        paid = next((pb for pb in self._paid_packages() if pb["property_id"] == prop.id
+        paid = None if enq.companion_of else next((pb for pb in self._paid_packages() if pb["property_id"] == prop.id
                      and pb["check_in"] < co.isoformat() and pb["check_out"] > ci.isoformat()), None)
         if paid is not None:  # paid and confirmed by the gateway: no summary, blocks, units or link again
             return done(False, {"per_person": True, "already_paid": True, "booking": paid["id"]},
@@ -1384,6 +1413,14 @@ class AgentTools:
                     "The stay question was already asked (by code, earlier): do not ask it again in any words, not even as "
                     "'please pick a stay'. Reply in one short line to what the guest said, or say nothing about the stay.")
             return done(True, {**facts, "stay_asked": sent, "stay_types_free": fits}, note)
+        if enq.companion_of:  # the paid unit first: room in it for the companion means ask join or separate, once
+            paid_pb = bot.repo.get_package_booking(enq.companion_of)
+            room = self._paid_room(paid_pb, stay) if paid_pb else 0
+            if room >= 1 and not args.get("companion_separate"):
+                enq.stay_type = stay["id"]
+                return done(False, {**facts, "stay": stay["name"], "paid_unit_room": room, "adults": adults},
+                            "The paid unit still has room for the companion. Ask in one short line whether they join that "
+                            "unit or take a separate unit. Quote no price yet and create no payment link.")
         # flow step 4: units free for these dates and the group fits them (a block asks the AI once, with the reason)
         problem = self._units_fit(prop, stay, ci, co, adults, pb["id"] if pb else None)
         if problem:
@@ -1501,6 +1538,7 @@ class AgentTools:
             # Under the guest's database lease (package_booking.confirm): an open booking for these dates is renewed or
             # its open link sent again; otherwise a new hold and link. Nothing is confirmed here.
             pb, reused = package_booking.confirm(bot, prop, pkg, stay, phone=phone, guest_name=name,
+                                                 companion_of=enq.companion_of,
                                                  check_in=enq.check_in, check_out=enq.check_out, adults=enq.adults,
                                                  bbq_kg=enq.bbq_kg or 0, now=now, contact=mobile)
         except LeaseBusy:

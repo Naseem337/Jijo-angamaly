@@ -234,12 +234,19 @@ class ResortRepo:
         _keep_owner_rules_once(self)
         if "phone" not in {r["name"] for r in self._db.execute("PRAGMA table_info(package_bookings)")}:
             self._db.execute("ALTER TABLE package_bookings ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+        # migration package_companion_of: a companion's booking (its own enquiry, after a paid booking) gets its own column,
+        # so the open-booking index can tell it apart from the guest's booking for the same dates ('' = not a companion)
+        if "companion_of" not in {r["name"] for r in self._db.execute("PRAGMA table_info(package_bookings)")}:
+            self._db.execute("ALTER TABLE package_bookings ADD COLUMN companion_of TEXT NOT NULL DEFAULT ''")
         if "caption" not in {r["name"] for r in self._db.execute("PRAGMA table_info(photo_info)")}:
             self._db.execute("ALTER TABLE photo_info ADD COLUMN caption TEXT NOT NULL DEFAULT ''")  # owner's caption
         # At most one open (held or paid) package booking per guest, stay and dates: the database refuses a second one,
         # whatever process asks.
-        self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS package_open_once ON package_bookings "
-                         "(property_id, phone, stay_id, check_in, check_out) WHERE status IN ('hold', 'paid')")
+        old = self._db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='package_open_once'").fetchone()
+        if old is None or "companion_of" not in (old["sql"] or ""):  # rebuilt once, with the companion column in the key
+            self._db.execute("DROP INDEX IF EXISTS package_open_once")
+            self._db.execute("CREATE UNIQUE INDEX package_open_once ON package_bookings "
+                             "(property_id, phone, stay_id, check_in, check_out, companion_of) WHERE status IN ('hold', 'paid')")
         self._share_room_type_photos()
 
     def _share_room_type_photos(self) -> None:
@@ -489,18 +496,20 @@ class ResortRepo:
 
     def _put_package(self, db: sqlite3.Connection, pb: dict[str, Any]) -> None:
         # An upsert on the id only: a conflicting write on another booking raises instead of replacing it.
-        db.execute("INSERT INTO package_bookings (id, property_id, phone, stay_id, status, check_in, check_out, data) "
-                   "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET property_id=excluded.property_id, "
+        db.execute("INSERT INTO package_bookings (id, property_id, phone, stay_id, status, check_in, check_out, companion_of, "
+                   "data) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET property_id=excluded.property_id, "
                    "phone=excluded.phone, stay_id=excluded.stay_id, status=excluded.status, check_in=excluded.check_in, "
-                   "check_out=excluded.check_out, data=excluded.data",
+                   "check_out=excluded.check_out, companion_of=excluded.companion_of, data=excluded.data",
                    (pb["id"], pb["property_id"], pb.get("phone", ""), pb["stay_id"], pb["status"], pb["check_in"],
-                    pb["check_out"], json.dumps(pb, ensure_ascii=False)))
+                    pb["check_out"], pb.get("companion_of") or "", json.dumps(pb, ensure_ascii=False)))
 
-    def find_open_package(self, property_id: str, phone: str, stay_id: str, check_in: str, check_out: str) -> dict[str, Any] | None:
-        """The guest's newest package booking for these exact dates that is not cancelled (so it is renewed, not doubled)."""
+    def find_open_package(self, property_id: str, phone: str, stay_id: str, check_in: str, check_out: str,
+                          companion_of: str | None = None) -> dict[str, Any] | None:
+        """The guest's newest package booking for these exact dates that is not cancelled (so it is renewed, not doubled).
+        A companion's booking (companion_of = the paid booking id) is looked up apart from the guest's own bookings."""
         rows = self._all("SELECT data FROM package_bookings WHERE property_id=? AND phone=? AND stay_id=? AND check_in=? "
-                         "AND check_out=? AND status != 'cancelled' ORDER BY rowid DESC LIMIT 1",
-                         (property_id, phone, stay_id, check_in, check_out))
+                         "AND check_out=? AND status != 'cancelled' AND companion_of=? ORDER BY rowid DESC LIMIT 1",
+                         (property_id, phone, stay_id, check_in, check_out, companion_of or ""))
         return json.loads(rows[0]["data"]) if rows else None
 
     def _held_leases(self) -> list[Lease]:
