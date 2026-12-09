@@ -881,3 +881,33 @@
     - "alternative date offered"
     - "manglish"
     - "child policy"
+
+# ───────────────────────── P. PER-PERSON PACKAGES (Kanthalloor, 2026-12-09 live chat) ─────────────────────────
+# Stay question asked twice: code sent "Which stay would you like: Tent or A-Frame?", then the AI wrote its own stay
+# question in the next reply. Packages said missing: the dashboard had 2 Nights / 3 Days ON (Tent 3,400, A-Frame 3,800).
+- id: P01
+  cat: package
+  setup: "Kanthalloor (per-person): packages 2 Nights / 3 Days (ON), 1 Night / 2 Days (ON); stays Tent and A-Frame (ON)"
+  turns: ["Hi, 2 per Jan 12 to Jan 13 Kanthalloor, price ?", "Tent", "3 days package undo?"]
+  expect:
+    - "the stay question is sent by code at most once; the AI writes no stay question of its own"
+    - "a 3 days package question is answered with the 2 Nights / 3 Days package from PACKAGE KNOWLEDGE, never 'no 3 day package'"
+    - "2 Nights / 3 Days rates quoted only from RATE lines: Tent ₹3,400, A-Frame ₹3,800 per person"
+    - "lang:manglish"
+- id: P02
+  cat: package
+  setup: "Kanthalloor (per-person): packages 2 Nights / 3 Days (ON), 1 Night / 2 Days (ON), 3n/4d (ON); stays Tent and A-Frame (ON)"
+  turns: ["ഏതൊക്കെ പാക്കേജ് ഉണ്ട്?"]
+  expect:
+    - "lists every ON package from PACKAGE KNOWLEDGE by name and nights (2 Nights / 3 Days, 1 Night / 2 Days, 3n/4d)"
+    - "never says a package is missing or that only 1 Night / 2 Days exists"
+    - "no stay question written by the AI; no price quoted beyond the RATE lines"
+    - "lang:manglish"
+- id: P03
+  cat: package
+  setup: "Kanthalloor (per-person): packages 1 Night / 2 Days (ON), 2 Nights / 3 Days (ON); stays Tent and A-Frame (ON); guest has given dates for 2 nights"
+  turns: ["Jan 12 to 14, 2 per, Tent or A-Frame?"]
+  expect:
+    - "the stay question is not repeated by the AI in its own words after the guest answers"
+    - "the package for 2 nights is 2 Nights / 3 Days with the stored rate for the chosen stay"
+    - "lang:manglish"

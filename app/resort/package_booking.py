@@ -127,7 +127,8 @@ def alert(bot: Any, prop_or_id: Any, text: str, booking_id: str = "") -> str:
 # ----------------------------------------------------------------------------- create, pay
 
 def create(bot: Any, prop: Any, pkg: dict[str, Any], stay: dict[str, Any], *, phone: str, guest_name: str,
-           check_in: date, check_out: date, adults: int, bbq_kg: int, now: datetime, contact: str = "") -> dict[str, Any]:
+           check_in: date, check_out: date, adults: int, bbq_kg: int, now: datetime, contact: str = "",
+           companion_of: str | None = None) -> dict[str, Any]:
     """Hold the units and store the booking. PackageError = configuration; SoldOut = not enough units. `phone` is the
     WhatsApp number of the chat (the one enquiry, lookups and messages use); `contact` is the mobile the guest typed."""
     q = packages.quote(packages.doc_of(prop), prop, pkg, stay, adults, bbq_kg)
@@ -135,7 +136,7 @@ def create(bot: Any, prop: Any, pkg: dict[str, Any], stay: dict[str, Any], *, ph
     minutes = link_minutes(prop)  # refused before any unit is held when the owner has not set it
     pb: dict[str, Any] = {
         "id": packages.new_id(PREFIX), "property_id": prop.id, "stay_id": stay["id"], "status": "hold",
-        "phone": phone, "contact_mobile": contact, "guest_name": guest_name, "check_in": check_in.isoformat(), "check_out": check_out.isoformat(),
+        "phone": phone, "contact_mobile": contact, "companion_of": companion_of, "guest_name": guest_name, "check_in": check_in.isoformat(), "check_out": check_out.isoformat(),
         "nights": pkg["nights"], "adults": adults, "package_id": pkg["id"], "package_name": pkg["name"],
         "stay_name": stay["name"], **q, "units": [], "occupancy": [],
         "link_minutes": minutes, "hold_expires_at": (now + timedelta(minutes=minutes)).isoformat(),
@@ -173,20 +174,24 @@ def start_payment(bot: Any, prop: Any, pb: dict[str, Any], now: datetime) -> dic
 
 def confirm(bot: Any, prop: Any, pkg: dict[str, Any], stay: dict[str, Any], *, phone: str, guest_name: str,
             check_in: date, check_out: date, adults: int, bbq_kg: int, now: datetime,
-            contact: str = "") -> tuple[dict[str, Any], bool]:
+            contact: str = "", companion_of: str | None = None) -> tuple[dict[str, Any], bool]:
     """The guest said yes. Returns (booking, reused). Under the guest's lease, an open booking for these dates is renewed
     or its open link sent again, so a second 'yes' never makes a second booking or link. Otherwise a new hold and link.
     Raises PackageError, SoldOut, PaymentError, RenewalBlocked or LeaseBusy."""
     with bot.repo.lease(f"pkgconfirm:{phone}", wait_s=LEASE_WAIT_S):
-        existing = bot.repo.find_open_package(prop.id, phone, stay["id"], check_in.isoformat(), check_out.isoformat())
+        existing = bot.repo.find_open_package(prop.id, phone, stay["id"], check_in.isoformat(), check_out.isoformat(),
+                                              companion_of=companion_of)
         if existing is not None:
             if existing["status"] == "paid":
                 return existing, True
+            if contact and existing.get("contact_mobile") != contact:  # the mobile the guest gave now is the contact
+                existing["contact_mobile"] = contact
+                bot.repo.save_package_booking(existing)
             reused = existing["status"] == "hold" and is_live(existing, now) and bool(existing.get("payment_link_url"))
             return renew(bot, prop, existing, now), reused
         require_provider(bot)  # refused before any unit is held when there is no real provider
         pb = create(bot, prop, pkg, stay, phone=phone, guest_name=guest_name, check_in=check_in, check_out=check_out,
-                    adults=adults, bbq_kg=bbq_kg, now=now, contact=contact)
+                    adults=adults, bbq_kg=bbq_kg, now=now, contact=contact, companion_of=companion_of)
         return start_payment(bot, prop, pb, now), False
 
 
@@ -291,7 +296,12 @@ def mark_paid(bot: Any, booking_id: str, link_id: str, payment_id: str, amount: 
 def _close_enquiry(bot: Any, pb: dict[str, Any]) -> None:
     """Same as the room bookings (agent/late_pay.py): location, dates, adults and stay are cleared; the chat's name and
     number stay. Keyed by the chat's number, which is the package booking's phone."""
-    from app.resort.agent.state import Enquiry
+    from app.resort.agent.state import COMPANION_KEY, Enquiry
+    if pb.get("companion_of"):  # a companion's booking is paid: only its own record goes; the paid enquiry is untouched
+        state = bot.repo.get_state(pb["phone"])
+        state.pop(COMPANION_KEY, None)
+        bot.repo.set_state(pb["phone"], state)
+        return
     enq = Enquiry.load(bot.repo, pb["phone"])
     Enquiry(language=enq.language, closed_booking=pb["id"]).save(bot.repo, pb["phone"])
 
