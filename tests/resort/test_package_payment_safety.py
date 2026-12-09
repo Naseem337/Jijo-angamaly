@@ -280,3 +280,19 @@ def test_10_bbq_stays_disabled_until_both_price_and_limit_are_saved(world):
     assert packages.bbq_offer(doc) == (900, 10)
     packages.apply(doc, "bbq_save", {"rate_per_kg": "", "max_kg": ""})  # both empty = explicitly switched off
     assert packages.bbq_offer(doc) is None
+
+
+# ----------------------------------------------------------------------------- 11: the mobile given at confirmation is the contact
+
+def test_11_a_mobile_given_at_confirmation_replaces_the_saved_contact(world):
+    """Live chat (2026-12-09): the guest typed a new mobile but the booking kept the WhatsApp number as its contact."""
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)
+    confirm(w)  # the first yes: contact +919000000001
+    first = w.repo.list_package_bookings(prop(w).id)[0]
+    assert first["contact_mobile"] == "+919000000001"
+    call(w, "confirm_package", {"guest_name": "Asha", "mobile": "+919000000002"})
+    bookings = w.repo.list_package_bookings(prop(w).id)
+    assert [b["contact_mobile"] for b in bookings] == ["+919000000002"]
+    assert bookings[0]["phone"] == GUEST  # the chat's own number is still the booking's key

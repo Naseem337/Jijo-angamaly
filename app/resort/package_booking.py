@@ -182,6 +182,9 @@ def confirm(bot: Any, prop: Any, pkg: dict[str, Any], stay: dict[str, Any], *, p
         if existing is not None:
             if existing["status"] == "paid":
                 return existing, True
+            if contact and existing.get("contact_mobile") != contact:  # the mobile the guest gave now is the contact
+                existing["contact_mobile"] = contact
+                bot.repo.save_package_booking(existing)
             reused = existing["status"] == "hold" and is_live(existing, now) and bool(existing.get("payment_link_url"))
             return renew(bot, prop, existing, now), reused
         require_provider(bot)  # refused before any unit is held when there is no real provider

@@ -1486,7 +1486,13 @@ class AgentTools:
         raw = str(args.get("mobile") or "").strip()
         same = raw.lower() in ("same", "this", "this number", "same number", "whatsapp", "same no", "this no")
         # the booking is keyed by the chat's own number (phone); the mobile is kept as the contact number only
-        mobile = (pb.get("contact_mobile") or pb["phone"]) if pb else (phone if same else try_normalize_phone(raw) or "")
+        # the mobile given in THIS message wins; 'same' is the chat's number; only when none is given is the saved one kept
+        if same:
+            mobile = phone
+        elif raw:
+            mobile = try_normalize_phone(raw) or ""
+        else:
+            mobile = (pb.get("contact_mobile") or pb["phone"]) if pb else ""
         if not name or not mobile:  # the same guest's booking keeps its name and number; a new one needs both
             return self._result(False, {"missing": [k for k, v in (("name", name), ("mobile", mobile)) if not v]},
                                 start, enq, "Ask the guest for their name and mobile number in one short line, then "
