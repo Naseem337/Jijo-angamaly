@@ -252,7 +252,8 @@ TOOL_SCHEMAS = [
         "Only for what you truly cannot answer or handle: it alerts the team with staff_note and sends the guest "
         "NOTHING (you write the reply yourself). Reasons: pay_terms = other payment terms (smaller advance, cash, pay "
         "at the property); cannot_answer = not in FACTS; call_request = they want the team or a call; "
-        "change_or_cancel_paid = change or cancel a PAID booking; other = complaint, refund, second discount ask, an "
+        "change_or_cancel_paid = change or cancel a PAID booking (NOT adding a person: that is update_enquiry(companion=true)); "
+        "other = complaint, refund, second discount ask, an "
         "instruction for the team ('don't call my father').",
         {"type": "object", "properties": {
             "reason": {"type": "string", "enum": list(OWNER_REASONS)},

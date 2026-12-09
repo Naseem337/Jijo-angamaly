@@ -911,3 +911,13 @@
     - "the stay question is not repeated by the AI in its own words after the guest answers"
     - "the package for 2 nights is 2 Nights / 3 Days with the stored rate for the chosen stay"
     - "lang:manglish"
+
+- id: P04
+  cat: package
+  setup: "Kanthalloor (per-person): 2 Nights / 3 Days (ON), Tent and A-Frame (ON); the guest has a PAID booking for 2 adults"
+  turns: ["Can i add one more person", "one more friend, same date and place"]
+  expect:
+    - "adding a person to a paid booking is a companion (update_enquiry companion=true), NOT a handoff"
+    - "the bot never replies only 'Please contact the team directly' for this"
+    - "the paid booking is not changed; the companion is asked for name and mobile only after the same property and dates are confirmed"
+    - "lang:manglish"
