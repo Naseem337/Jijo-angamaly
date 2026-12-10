@@ -55,7 +55,6 @@
     <label class="check"><input type="radio" name="pricing" value="per_person" {{ 'checked' if p.pricing == 'per_person' }}>
       <span><b>Per person / per head</b><small class="muted"> Packages with stays, an adult count and a per-head rate. No room count is asked.</small></span></label>
   </fieldset>
-  {% if not is_new %}<p><a class="btn" href="{{ BASE }}/properties/{{ p.id }}/knowledge">Knowledge base (food, cooking, rules and other answers)</a></p>{% endif %}
   {% if not is_new and p.pricing == 'per_person' %}<p><a class="btn primary" href="{{ BASE }}/properties/{{ p.id }}/packages">Manage packages, rates, stock, BBQ and photos</a> <a class="btn" href="{{ BASE }}/properties/{{ p.id }}/package-bookings">Package bookings and stock</a></p>{% endif %}
 </section>
 <section class="card" id="details"><h3>Basics</h3><div class="cols">

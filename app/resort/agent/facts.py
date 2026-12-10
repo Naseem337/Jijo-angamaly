@@ -153,13 +153,9 @@ def build_facts(bot: Any) -> str:
             out.append(f"  Early check-in (only if asked): from {bot._short_time(p.early_checkin_time)}; the "
                        "charge comes only from prepare_booking / create_booking.")
         out.append(f"  Team's phone/WhatsApp numbers: {numbers}")
-        if entries := [a for a in (p.owner_answers or []) if a.get("topic") and a.get("text")]:
-            out.append("  OWNER KNOWLEDGE (the owner's own answers for this property, 2026-12-10). A guest's question on one "
-                       "of these topics, in any language → owner_answer(topic) sends the text word for word. Any other question "
-                       "on these subjects → answer in plain words from the text:")
-            for a in entries:
-                text = _clean(bot, a["text"]) or "(see owner_answer)"
-                out.append(f"    - '{a['topic']}' (also asked as: {a.get('examples') or a['topic']}): {text}")
+        if topics := [a for a in (p.owner_answers or []) if a.get("topic") and a.get("text")]:
+            out.append("  OWNER ANSWER topics (question on one of these, any language → owner_answer(topic)): "
+                       + "; ".join(f"'{a['topic']}' (e.g. {a.get('examples') or a['topic']})" for a in topics))
         out += _rooms(bot, p)
         out += _package_knowledge(bot, p)
     return "\n".join(out)
