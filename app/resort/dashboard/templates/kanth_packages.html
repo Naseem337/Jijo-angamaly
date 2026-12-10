@@ -103,7 +103,7 @@
   <label class="check"><input type="checkbox" data-field name="pk[{{ pkg.id }}][enabled]" value="on" {{ 'checked' if pkg.enabled }}> Switched on for guests</label>
   <label>Itinerary <textarea rows="16" data-field name="pk[{{ pkg.id }}][itinerary]" aria-label="Itinerary">{% for day in pkg.itinerary %}{% if not loop.first %}{{ '\n' }}{% endif %}{% if day.title %}{{ day.title }}{{ '\n' }}{% endif %}{% for item in day['items'] %}{{ item.name }}{{ '\n' }}{% if item.description %}  {{ item.description }}{{ '\n' }}{% endif %}{% endfor %}{% endfor %}</textarea></label>
   <p><small>One line per activity: <b>7:30 AM – Wake up</b>. A line <b>Day 1</b>, <b>Day 2</b> on its own starts a day. Optional description on the next line, starting with two spaces. Lines stay in the order typed; blank lines are ignored.</small></p>
-  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button></div>
+  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button><button type="button" class="icon-btn danger" data-act="remove" title="Delete package" aria-label="Delete package">{{ icon('trash') }}</button></div>
 </details>
 {% else %}<p><small>No packages yet.</small></p>{% endfor %}
 </div>
@@ -153,7 +153,7 @@
   <label class="check"><input type="checkbox" data-field name="pk[__PK__][enabled]" value="on"> Switched on for guests</label>
   <label>Itinerary <textarea rows="16" data-field name="pk[__PK__][itinerary]" aria-label="Itinerary"></textarea></label>
   <p><small>One line per activity: <b>7:30 AM – Wake up</b>. A line <b>Day 1</b>, <b>Day 2</b> on its own starts a day. Optional description on the next line, starting with two spaces.</small></p>
-  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button></div>
+  <div class="row-actions"><button type="button" class="btn primary small" data-act="save-pkg">Save package</button><button type="button" class="icon-btn danger" data-act="remove" title="Delete package" aria-label="Delete package">{{ icon('trash') }}</button></div>
 </details></template>
 <template id="tpl-rate"><label data-rate-for="__ST__">Per person with <span class="stname"></span> (₹, all in) <input type="number" min="1" data-field name="pk[__PK__][rate][__ST__]" value=""></label></template>
 <template id="tpl-stay"><details class="card row-card st" data-stay="__ST__">
@@ -359,6 +359,7 @@
     if (act === 'save-pkg') { saveBtn.click(); return; }  // one editor, one save: the package's button saves everything
     if (act === 'up' || act === 'down') { move(row, act === 'up' ? -1 : 1); return; }
     if (act === 'remove') {
+      if (row.classList.contains('pk') && !confirm('Delete this package? It is removed when you press Save All Changes.')) return;
       var stId = row.getAttribute('data-stay');
       row.remove();
       if (stId) editor.querySelectorAll('[data-rate-for="' + stId + '"]').forEach(function (r) { r.remove(); });
