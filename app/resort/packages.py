@@ -820,19 +820,23 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
         pkg["photos"] = _photos_of(row, label, usable, errors) if "photos_listed" in row else pkg.get("photos", [])
         new_pk.append(pkg)
 
-    bbq_row = tree.get("bbq") if isinstance(tree.get("bbq"), dict) else {}
-    rate = _check(errors, "BBQ rate", lambda: _opt(bbq_row, "rate_per_kg", 1, 10_000_000))
-    limit = _check(errors, "BBQ limit", lambda: _opt(bbq_row, "max_kg", 1, 1000))
-    if (rate is None) != (limit is None) and not errors:
-        errors.append("BBQ: enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
-    # Removed from the editor (per-person packages keep only the package description, itinerary, stays and photos):
-    # BBQ, the Jeep add-on, the food menu and custom sections are never kept, so nothing stale is sent to guests.
-    jeep = {}
+    # BBQ, the food and BBQ text, the Jeep add-on and custom sections are not in the package editor's form. Whatever the
+    # form does not send is KEPT as saved (2026-12-10: Save All used to erase them, so the AI lost the owner's BBQ and food).
+    if isinstance(tree.get("bbq"), dict):
+        bbq_row = tree["bbq"]
+        rate = _check(errors, "BBQ rate", lambda: _opt(bbq_row, "rate_per_kg", 1, 10_000_000))
+        limit = _check(errors, "BBQ limit", lambda: _opt(bbq_row, "max_kg", 1, 1000))
+        if (rate is None) != (limit is None) and not errors:
+            errors.append("BBQ: enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
+    else:
+        kept_bbq = doc.get("bbq") or {}
+        rate, limit = kept_bbq.get("rate_per_kg"), kept_bbq.get("max_kg")
+    jeep = dict(doc.get("jeep") or {})
     common_row = tree.get("common") if isinstance(tree.get("common"), dict) else {}
-    common_text = ""
+    common_text = str(doc.get("common_text") or "")
     common_photos = (_photos_of(common_row, "Common photos", usable, errors) if "photos_listed" in common_row
                      else doc.get("common_photos", []))
-    new_secs = []
+    new_secs = [dict(x) for x in doc.get("sections") or [] if isinstance(x, dict)]
     new_doc = {"packages": new_pk, "stays": new_stays, "sections": new_secs,
                "bbq": {"rate_per_kg": rate, "max_kg": limit} if rate and limit else {},
                "common_text": common_text, "common_photos": common_photos, "jeep": jeep}

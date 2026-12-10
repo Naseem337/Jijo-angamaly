@@ -921,3 +921,32 @@
     - "the bot never replies only 'Please contact the team directly' for this"
     - "the paid booking is not changed; the companion is asked for name and mobile only after the same property and dates are confirmed"
     - "lang:manglish"
+
+# ───────────────────────── Q. OWNER SETUP KNOWLEDGE (BBQ, food, general questions across resorts; 2026-12-10 live chat) ─────────────────────────
+# The dashboard said BBQ at Kanthalloor; the bot said "BBQ is not mentioned for our properties" and asked which resort again.
+- id: Q01
+  cat: knowledge
+  setup: "Two resorts: Alleppey (rooms, no packages) and Kanthalloor (per-person packages; BBQ offered per kg; food text saved)"
+  turns: ["I need a location with cooking and bbq facility", "both ofers cooking? can i bbq?"]
+  expect:
+    - "answers for BOTH resorts from their own facts, one short line each"
+    - "Kanthalloor: BBQ is offered, with its per-kg rate and limit from the BBQ line in FACTS"
+    - "Alleppey: its own cooking or food facts from FACTS; never 'BBQ is not mentioned' unless no fact says so"
+    - "then asks which resort they want, one question only"
+    - "lang:manglish"
+- id: Q02
+  cat: knowledge
+  setup: "Kanthalloor (per-person): BBQ offered; food text saved; Jeep Safari offered; a custom section 'Amenities' with fields"
+  turns: ["kanthalloor bbq undo?", "food kittumo?"]
+  expect:
+    - "BBQ answered from the BBQ line (offered, per-kg rate, limit) and FOOD AND BBQ text in FACTS"
+    - "no price beyond the stored BBQ rate; no BBQ amount added to a package total unless the guest asks for a BBQ quote"
+    - "lang:manglish"
+- id: Q03
+  cat: knowledge
+  setup: "Kanthalloor (per-person): packages with food, inclusions and exclusions saved"
+  turns: ["what is included in the 2 night package?", "food include aano?"]
+  expect:
+    - "answers from the package's Food, Included and Not included lines in FACTS"
+    - "never invents a meal or inclusion that is not in FACTS"
+    - "lang:manglish"
