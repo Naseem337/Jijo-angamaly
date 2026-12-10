@@ -328,3 +328,73 @@ def test_12_a_companion_after_a_paid_booking_gets_its_own_booking_and_the_paid_o
     assert companion["companion_of"] == pb["id"] and companion["adults"] == 1
     assert companion["advance"] == 1700  # 50 % of one Tent adult (3,400)
     assert companion["status"] == "hold" and companion["payment_link_id"]
+
+
+# ----------------------------------------------------------------------------- 13: a cancelled companion ends its record
+
+def test_13_cancelling_a_companion_booking_clears_its_companion_record(world):
+    """The companion record must not outlive its booking: the guest's next message is the chat's own again."""
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)
+    confirm(w)
+    pb = w.repo.list_package_bookings(prop(w).id)[0]
+    package_booking.handle_event(w.bot, PaymentEvent("paid", pb["payment_link_id"], pb["id"], "pay_1", TENT_ADVANCE), w.clock.now())
+    call(w, "update_enquiry", {"companion": True, "adults": 1, "stay_type": "Tent", "companion_separate": True})
+    cres, _ = call(w, "confirm_package", {"guest_name": "Ravi", "mobile": "+919000000003"})
+    assert cres.get("ok"), cres
+    companion = next(b for b in w.repo.list_package_bookings(prop(w).id) if b["id"] != pb["id"])
+    assert "agent_companion" in w.repo.get_state(GUEST)
+
+    package_booking.cancel(w.bot, companion["id"], w.clock.now())
+
+    assert "agent_companion" not in w.repo.get_state(GUEST)
+    assert w.repo.get_package_booking(pb["id"])["status"] == "paid"  # the paid booking is untouched
+
+
+# ----------------------------------------------------------------------------- 14: an unchecked payment is not 'not received'
+
+def test_14_a_failed_payment_check_is_reported_as_unchecked_not_as_not_received(world):
+    from app.resort.payments import PaymentError
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)
+    confirm(w)  # an open hold with its payment link
+
+    def provider_down(link_id):
+        raise PaymentError("Cashfree HTTP 404")
+    w.bot.payments.link_status = provider_down
+    result, _ = call(w, "check_payment", {})
+    assert result["facts"].get("payment_check_failed") is True
+    assert result["facts"].get("payment_received") is None
+
+
+# ----------------------------------------------------------------------------- 15: the same dates, another party
+
+def test_15_a_new_request_for_paid_dates_with_another_party_is_not_called_already_confirmed(world):
+    """After a reset, a new request for the paid dates with a different number of people is not the paid booking."""
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)  # 2 adults
+    confirm(w)
+    pb = w.repo.list_package_bookings(prop(w).id)[0]
+    package_booking.handle_event(w.bot, PaymentEvent("paid", pb["payment_link_id"], pb["id"], "pay_1", TENT_ADVANCE), w.clock.now())
+    result, _ = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": CI.isoformat(), "check_out": CO.isoformat(),
+                                           "adults": 5, "stay_type": "Tent"}, said="dec 13 to 15 , 5 ppl")
+    assert result["facts"].get("paid_party_differs") is True
+    assert not result["facts"].get("already_paid")
+    assert w.repo.get_package_booking(pb["id"])["adults"] == 2  # the paid booking is untouched
+
+
+# ----------------------------------------------------------------------------- 16: owner's delete-all removes package bookings
+
+def test_16_clear_package_bookings_removes_them_and_their_companion_records(world):
+    w = world
+    with_real_railway_and_staff(w)
+    enquire(w)
+    confirm(w)
+    w.repo.set_state(GUEST, {**w.repo.get_state(GUEST), "agent_companion": {"package_booking_id": "PB-x", "adults": 1}})
+    counts = w.repo.clear_package_bookings()
+    assert counts["package_bookings"] == 1 and counts["companion_records"] == 1
+    assert w.repo.list_package_bookings(prop(w).id) == []
+    assert "agent_companion" not in w.repo.get_state(GUEST)

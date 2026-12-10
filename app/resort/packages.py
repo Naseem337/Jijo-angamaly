@@ -779,8 +779,11 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
                     min_adults=lo, max_adults=hi,
                     max_children=_check(errors, f"{name or 'Stay type'}: maximum children",
                                         lambda: _opt(row, "max_children", 0, 100)),
-                    amenities=_lines(row, "amenities"), inclusions=_lines(row, "inclusions"),
-                    conditions=_lines(row, "conditions"), enabled=row.get("enabled") == "on")
+                    # the editor does not send these lines: kept as saved when they are not in the request
+                    amenities=_lines(row, "amenities") if "amenities" in row else stay.get("amenities", []),
+                    inclusions=_lines(row, "inclusions") if "inclusions" in row else stay.get("inclusions", []),
+                    conditions=_lines(row, "conditions") if "conditions" in row else stay.get("conditions", []),
+                    enabled=row.get("enabled") == "on")
         # The editor always sends "photos_listed" with its photo rows. A request without it keeps the saved photos.
         stay["photos"] = _photos_of(row, name or "Stay type", usable, errors) if "photos_listed" in row else stay.get("photos", [])
         new_stays.append(stay)
@@ -814,25 +817,32 @@ def apply_all(doc: dict[str, Any], tree: dict[str, Any], usable_ref: Any = None)
         pkg.update(name=name, rates=rates, itinerary=itinerary,
                    nights=_check(errors, f"{label}: nights", lambda: _required(row, "nights", 1, MAX_NIGHTS)),
                    advance_pct=_check(errors, f"{label}: advance", lambda: _opt(row, "advance_pct", 1, 100)),
-                   description=strip_rate_lines(_text(row, "description", 2000)), food=_text(row, "food", 1000),
-                   inclusions=_lines(row, "inclusions"), exclusions=_lines(row, "exclusions"),
-                   conditions=_lines(row, "conditions"), enabled=row.get("enabled") == "on")
+                   description=strip_rate_lines(_text(row, "description", 2000)),
+                   food=_text(row, "food", 1000) if "food" in row else pkg.get("food", ""),
+                   inclusions=_lines(row, "inclusions") if "inclusions" in row else pkg.get("inclusions", []),
+                   exclusions=_lines(row, "exclusions") if "exclusions" in row else pkg.get("exclusions", []),
+                   conditions=_lines(row, "conditions") if "conditions" in row else pkg.get("conditions", []),
+                   enabled=row.get("enabled") == "on")
         pkg["photos"] = _photos_of(row, label, usable, errors) if "photos_listed" in row else pkg.get("photos", [])
         new_pk.append(pkg)
 
-    bbq_row = tree.get("bbq") if isinstance(tree.get("bbq"), dict) else {}
-    rate = _check(errors, "BBQ rate", lambda: _opt(bbq_row, "rate_per_kg", 1, 10_000_000))
-    limit = _check(errors, "BBQ limit", lambda: _opt(bbq_row, "max_kg", 1, 1000))
-    if (rate is None) != (limit is None) and not errors:
-        errors.append("BBQ: enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
-    # Removed from the editor (per-person packages keep only the package description, itinerary, stays and photos):
-    # BBQ, the Jeep add-on, the food menu and custom sections are never kept, so nothing stale is sent to guests.
-    jeep = {}
+    # BBQ, the food and BBQ text, the Jeep add-on and custom sections are not in the package editor's form. Whatever the
+    # form does not send is KEPT as saved (2026-12-10: Save All used to erase them, so the AI lost the owner's BBQ and food).
+    if isinstance(tree.get("bbq"), dict):
+        bbq_row = tree["bbq"]
+        rate = _check(errors, "BBQ rate", lambda: _opt(bbq_row, "rate_per_kg", 1, 10_000_000))
+        limit = _check(errors, "BBQ limit", lambda: _opt(bbq_row, "max_kg", 1, 1000))
+        if (rate is None) != (limit is None) and not errors:
+            errors.append("BBQ: enter both the price per kg and the most kg, or leave both empty to switch BBQ off.")
+    else:
+        kept_bbq = doc.get("bbq") or {}
+        rate, limit = kept_bbq.get("rate_per_kg"), kept_bbq.get("max_kg")
+    jeep = dict(doc.get("jeep") or {})
     common_row = tree.get("common") if isinstance(tree.get("common"), dict) else {}
-    common_text = ""
+    common_text = str(doc.get("common_text") or "")
     common_photos = (_photos_of(common_row, "Common photos", usable, errors) if "photos_listed" in common_row
                      else doc.get("common_photos", []))
-    new_secs = []
+    new_secs = [dict(x) for x in doc.get("sections") or [] if isinstance(x, dict)]
     new_doc = {"packages": new_pk, "stays": new_stays, "sections": new_secs,
                "bbq": {"rate_per_kg": rate, "max_kg": limit} if rate and limit else {},
                "common_text": common_text, "common_photos": common_photos, "jeep": jeep}

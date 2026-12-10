@@ -73,6 +73,10 @@ def _package_knowledge(bot: Any, p: Any) -> list[str]:
     for stay in packages.enabled_stays(doc):
         if desc := _clean(bot, stay.get("description", "")):
             out.append(f"  STAY '{stay['name']}': {desc}")
+        for label, key in (("Amenities", "amenities"), ("Included", "inclusions"), ("Conditions", "conditions")):
+            items = [_clean(bot, str(x)) for x in stay.get(key) or [] if str(x).strip()]
+            if items := [x for x in items if x]:
+                out.append(f"  STAY '{stay['name']}' {label.lower()}: " + "; ".join(items))
     for pkg in packages.enabled_packages(doc):  # the stored per-person rates: the only prices the AI may state
         for stay in packages.enabled_stays(doc):
             if rate := pkg["rates"].get(stay["id"]):
@@ -81,6 +85,12 @@ def _package_knowledge(bot: Any, p: Any) -> list[str]:
         out.append(f"  PACKAGE '{pkg['name']}' ({pkg['nights']} night(s) / {pkg['nights'] + 1} days):")
         if desc := _clean(bot, pkg.get("description", "")):
             out.append(f"    About: {desc}")
+        for label, key in (("Food", "food"), ("Included", "inclusions"), ("Not included", "exclusions"),
+                           ("Conditions", "conditions")):
+            value = pkg.get(key)
+            items = value if isinstance(value, list) else [value or ""]
+            if text := "; ".join(x for x in (_clean(bot, str(i)) for i in items if str(i).strip()) if x):
+                out.append(f"    {label}: {text}")
         for day in pkg.get("itinerary", []):
             title = day.get("title") or "Activities"
             out.append(f"    {title}:")
@@ -89,6 +99,21 @@ def _package_knowledge(bot: Any, p: Any) -> list[str]:
                 if extra := _clean(bot, item.get("description", "")):
                     line += f" ({extra})"
                 out.append(line)
+    offer = packages.bbq_offer(doc)
+    out.append("  BBQ: " + (f"offered at ₹{offer[0]:,} per kg, up to {offer[1]} kg, charged on top of the package" if offer
+                            else "not offered"))
+    if text := _clean(bot, doc.get("common_text", "")):
+        out.append(f"  FOOD AND BBQ (owner's text): {text}")
+    jeep = doc.get("jeep") or {}
+    if jeep.get("enabled"):
+        out.append("  JEEP SAFARI: offered (its price and capacity from get_add_ons)")
+    for sec in doc.get("sections") or []:
+        if not sec.get("enabled"):
+            continue
+        items = [f"{f['label']}: {_clean(bot, str(f['value']))}" for f in sec.get("fields") or []
+                 if f.get("enabled") and f.get("value")]
+        if items:
+            out.append(f"  SECTION '{sec['title']}': " + "; ".join(items))
     return out if len(out) > 1 else []
 
 
