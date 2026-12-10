@@ -9,6 +9,7 @@ import logging
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
@@ -1347,6 +1348,44 @@ async def property_save(property_id: str, request: Request, auth: Auth = Depends
     p.active = f.get("active") == "on"
     repo.save_property(p)
     raise redirect(toast_url(f"{BASE}/properties/{p.id}", "Property saved"))
+
+
+KNOWLEDGE_MAX = 30  # knowledge entries per property (the agent reads them all in FACTS)
+
+
+@router.get("/properties/{property_id}/knowledge")
+def knowledge_page(property_id: str, request: Request, auth: Auth = Depends(require_user)):
+    """Knowledge base: the owner's own answers for this property (food, cooking, rules, transport...). The agent answers
+    from them; a topic match sends the answer word for word (owner_answer). Prices never go here: they come from rooms and packages."""
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    entries = list(p.owner_answers or [])
+    blanks = [{}] * min(3, KNOWLEDGE_MAX - len(entries))  # room for three new entries
+    return page(request, "knowledge.html", auth, nav="properties", p=p, rows=entries + blanks, max_entries=KNOWLEDGE_MAX)
+
+
+@router.post("/properties/{property_id}/knowledge")
+async def knowledge_save(property_id: str, request: Request, auth: Auth = Depends(require_user)):
+    f = await form_of(request, auth)
+    repo = get_repo()
+    p = _prop(repo, auth, property_id)
+    base = f"{BASE}/properties/{property_id}/knowledge"
+    rows, topics = [], set()
+    for i in range(KNOWLEDGE_MAX):
+        topic = f.get(f"k_topic_{i}", "").strip()[:60]
+        text = f.get(f"k_text_{i}", "").strip()[:1500]
+        if not topic and not text:
+            continue  # a cleared row is deleted
+        if not topic or not text:
+            raise redirect(toast_url(base, "!Each knowledge entry needs a topic and an answer"))
+        if topic.casefold() in topics:
+            raise redirect(toast_url(base, f"!Topic '{topic}' is used twice"))
+        topics.add(topic.casefold())
+        rows.append({"id": f.get(f"k_id_{i}", "").strip()[:40] or uuid4().hex[:10], "topic": topic,
+                     "examples": f.get(f"k_examples_{i}", "").strip()[:200], "text": text})
+    p.owner_answers = rows
+    repo.save_property(p)
+    raise redirect(toast_url(base, "Knowledge base saved"))
 
 
 @router.get("/properties/{property_id}/packages")

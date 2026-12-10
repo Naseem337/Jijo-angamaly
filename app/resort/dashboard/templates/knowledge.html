@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf_field, icon %}
+{% block title %}Knowledge base · {{ p.name }} · Resort Desk{% endblock %}
+{% block content %}
+{# Knowledge base (owner, 2026-12-10): the owner's own answers for THIS property only. Saved into Property.owner_answers. #}
+<div class="bd-head">
+  <div class="bd-title"><h1>Knowledge base: {{ p.name }}</h1></div>
+  <div class="actions"><a class="btn" href="{{ BASE }}/properties/{{ p.id }}">Back to property</a></div>
+</div>
+<section class="card">
+  <p class="muted">Write what guests ask about this property only: food, cooking, rules, transport, anything. The agent answers
+  from these entries. When a guest's question matches a topic, the answer is sent word for word. A question with no entry gets
+  "the team will confirm" and the team is alerted. Do not write prices here: prices come from rooms and packages.</p>
+  <p class="muted">To delete an entry, clear its topic and answer, then save.</p>
+</section>
+<form method="post" action="{{ BASE }}/properties/{{ p.id }}/knowledge" class="form">{{ csrf_field(csrf) }}
+{% for e in rows %}
+<section class="card" id="k{{ loop.index0 }}">
+  <input type="hidden" name="k_id_{{ loop.index0 }}" value="{{ e.id or '' }}">
+  <label>Topic <input maxlength="60" name="k_topic_{{ loop.index0 }}" value="{{ e.topic or '' }}" placeholder="e.g. Cooking"></label>
+  <label>Other words guests may use <input maxlength="200" name="k_examples_{{ loop.index0 }}" value="{{ e.examples or '' }}" placeholder="e.g. cook, kitchen, own food, gas stove"></label>
+  <label>Answer (sent word for word) <textarea rows="4" maxlength="1500" name="k_text_{{ loop.index0 }}" placeholder="Write the exact answer guests should get">{{ e.text or '' }}</textarea></label>
+</section>
+{% endfor %}
+<div class="savebar"><a class="btn ghost" href="{{ BASE }}/properties/{{ p.id }}">Back</a>
+  <button class="btn primary">Save knowledge base</button></div>
+</form>
+{% endblock %}
