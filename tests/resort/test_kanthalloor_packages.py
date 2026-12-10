@@ -231,4 +231,4 @@ def test_package_knowledge_is_in_the_facts_every_turn(world):
     facts = build_facts(w.bot)
     assert "PACKAGE KNOWLEDGE" in facts
     assert "PACKAGE 'Package 2N' (2 night(s) / 3 days):" in facts and "Tea walk" in facts
-    assert "STAY 'Tent': Tent stay" in facts
+    assert "STAY 'Tent' (" in facts and "Tent stay" in facts

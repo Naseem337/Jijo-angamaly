@@ -71,8 +71,12 @@ def _package_knowledge(bot: Any, p: Any) -> list[str]:
     out = ["  PACKAGE KNOWLEDGE (owner's own text; read it before answering any question about a package, a stay, the "
            "itinerary, timings or what a day has; answer in the guest's language, quoting times and names exactly):"]
     for stay in packages.enabled_stays(doc):
-        if desc := _clean(bot, stay.get("description", "")):
-            out.append(f"  STAY '{stay['name']}': {desc}")
+        if stay.get("units") and stay.get("min_adults") and stay.get("max_adults"):
+            cap = f"{stay['units']} unit(s), each holding {stay['min_adults']} to {stay['max_adults']} adults"
+        else:
+            cap = "capacity not saved"
+        desc = _clean(bot, stay.get("description", ""))
+        out.append(f"  STAY '{stay['name']}' ({cap})" + (f": {desc}" if desc else ""))
         for label, key in (("Amenities", "amenities"), ("Included", "inclusions"), ("Conditions", "conditions")):
             items = [_clean(bot, str(x)) for x in stay.get(key) or [] if str(x).strip()]
             if items := [x for x in items if x]:
