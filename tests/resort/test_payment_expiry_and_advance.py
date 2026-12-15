@@ -165,7 +165,7 @@ def test_8_a_heartbeat_extends_a_valid_lease(world):
 
 def test_9_a_stale_owner_cannot_modify_or_release_a_newer_lease(world):
     repo_a = world.repo
-    repo_b = ResortRepo(repo_a._db.execute("PRAGMA database_list").fetchone()["file"])  # the newer owner's connection
+    repo_b = repo_a.reopen()  # the newer owner's connection
     with repo_a.lease("pb:STALE", ttl_s=60, heartbeat_s=60) as stale:
         repo_a._run("UPDATE package_leases SET expires_at=? WHERE key='pb:STALE'",
                     ("2000-01-01T00:00:00+00:00",))  # the stale owner's lease has run out

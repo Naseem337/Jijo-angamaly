@@ -1,6 +1,7 @@
 """Builds the resort bot's services once per process: repo, WhatsApp client, payments, LLM, booking bot.
 
-Env: RESORT_DB_PATH (default data/resort.sqlite3), RESORT_WHATSAPP_PHONE_NUMBER_ID,
+Env: RESORT_DATABASE_URL (PostgreSQL; unset = the SQLite file RESORT_DB_PATH, default data/resort.sqlite3),
+RESORT_WHATSAPP_PHONE_NUMBER_ID,
 RESORT_WHATSAPP_ACCESS_TOKEN, RAZORPAY_* (see payments.py). Anything missing is logged, not fatal:
 the web app and dashboard still start, and the bot just can't send until the values are filled in.
 """
@@ -19,7 +20,7 @@ from app.providers.audio import find_ffmpeg  # noqa: F401  (STT splits long note
 from app.providers.llm import LLMProvider, build_llm
 from app.providers.stt import build_stt
 from app.resort.config import ResortConfig, load_resort_config
-from app.resort.db import ResortRepo
+from app.resort.db import ResortRepo, open_repo
 from app.resort.flow import BookingBot
 from app.resort.payments import Payments, build_payments
 from app.settings import PROJECT_ROOT, EnvSecretResolver, SecretNotFound, Settings, get_settings
@@ -66,14 +67,12 @@ def build_resort_services(settings: Settings | None = None) -> ResortServices:
     settings = settings or get_settings()
     secrets = EnvSecretResolver()  # also loads .env
     config = load_resort_config()
-    db_path = Path(os.environ.get("RESORT_DB_PATH") or PROJECT_ROOT / "data" / "resort.sqlite3")
-    db_path.parent.mkdir(parents=True, exist_ok=True)
     phone_id = os.environ.get("RESORT_WHATSAPP_PHONE_NUMBER_ID", "").strip().strip("\"'")
     token = os.environ.get("RESORT_WHATSAPP_ACCESS_TOKEN", "").strip().strip("\"'")  # a pasted space or quote breaks it
     log.info("WhatsApp sender: phone number id %s, token length %d, ends ...%s", phone_id or "-", len(token), token[-4:])
     if not (phone_id and token):
         log.warning("RESORT_WHATSAPP_PHONE_NUMBER_ID / RESORT_WHATSAPP_ACCESS_TOKEN not set: the resort bot can't send")
-    return ResortServices(config, ResortRepo(db_path), WhatsAppClient(phone_id or "not-set", token or "not-set",
+    return ResortServices(config, open_repo(), WhatsAppClient(phone_id or "not-set", token or "not-set",
                                                                        api_version="v25.0"),
                           build_payments(), SystemClock(), secrets)
 

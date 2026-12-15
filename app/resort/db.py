@@ -1,7 +1,7 @@
-"""ResortRepo: SQLite storage for the resort bot and its dashboard.
+"""ResortRepo: storage for the resort bot and its dashboard: SQLite (laptop, tests) or PostgreSQL (Railway).
 
-One class, plain SQL. A hosted Postgres (Supabase free tier) can replace it later by implementing
-the same public methods. `create_hold` is the only place a booking is created: it checks the free
+One class, plain SQL in the SQLite dialect; app/resort/pgdb.py translates it for Postgres. `open_repo()` picks the
+database: RESORT_DATABASE_URL (Postgres) when set, else the SQLite file at RESORT_DB_PATH. `create_hold` is the only place a booking is created: it checks the free
 rooms and inserts inside one BEGIN IMMEDIATE transaction, so two guests can't get the same room.
 """
 
@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import secrets
 import sqlite3
 import threading
@@ -21,6 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from app.resort import pgdb
 from app.resort.availability import allocate_rooms, free_units
 from app.resort.models import (BLOCKING, Booking, new_id, Charge, ChatMessage, DashboardUser, Guest, IdProof, Property,
                                RateRule, Refund, RoomType)
@@ -36,7 +38,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS properties (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS room_types (id TEXT PRIMARY KEY, property_id TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rate_rules (id TEXT PRIMARY KEY, room_type_id TEXT NOT NULL,
-    start TEXT NOT NULL, end TEXT NOT NULL, rate INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '');
+    start TEXT NOT NULL, "end" TEXT NOT NULL, rate INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY, property_id TEXT NOT NULL, room_type_id TEXT NOT NULL, guest_phone TEXT NOT NULL,
     guest_name TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT 'en',
@@ -66,7 +68,7 @@ CREATE TABLE IF NOT EXISTS users (email TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS charges (id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, description TEXT NOT NULL,
     amount INTEGER NOT NULL, at TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'other', added_by TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, amount INTEGER NOT NULL, at TEXT NOT NULL,
-    method TEXT NOT NULL DEFAULT 'cash', ref TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', by TEXT NOT NULL DEFAULT '');
+    method TEXT NOT NULL DEFAULT 'cash', ref TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', "by" TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS id_proofs (id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, guest_no INTEGER NOT NULL,
     id_type TEXT NOT NULL, received_at TEXT NOT NULL, last4 TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL DEFAULT '',
     data BLOB, status TEXT NOT NULL DEFAULT 'received', verified_by TEXT NOT NULL DEFAULT '', delete_after TEXT);
@@ -82,6 +84,27 @@ CREATE TABLE IF NOT EXISTS package_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT,
     booking_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL DEFAULT '', at TEXT NOT NULL);
 """
+
+# Columns added after a table was first made: added to an older database on start.
+LATER_COLUMNS = (
+    *(("bookings", col, ddl) for col, ddl in (
+        ("payment_method", "TEXT NOT NULL DEFAULT ''"), ("payment_ref", "TEXT NOT NULL DEFAULT ''"),
+        ("amount_paid", "INTEGER NOT NULL DEFAULT 0"), ("payment_note", "TEXT NOT NULL DEFAULT ''"),
+        ("received_by", "TEXT NOT NULL DEFAULT ''"), ("checked_in_at", "TEXT"), ("checked_out_at", "TEXT"),
+        ("room_numbers", "TEXT NOT NULL DEFAULT ''"), ("cancel_reason", "TEXT NOT NULL DEFAULT ''"),
+        ("group_id", "TEXT NOT NULL DEFAULT ''"), ("advance_pct", "INTEGER NOT NULL DEFAULT 0"),
+        ("terms", "TEXT NOT NULL DEFAULT '{}'"))),
+    ("chat", "wamid", "TEXT NOT NULL DEFAULT ''"),
+    ("package_bookings", "phone", "TEXT NOT NULL DEFAULT ''"),
+    # a companion's booking (its own enquiry, after a paid booking) gets its own column, so the open-booking index can
+    # tell it apart from the guest's booking for the same dates ('' = not a companion)
+    ("package_bookings", "companion_of", "TEXT NOT NULL DEFAULT ''"),
+    ("photo_info", "caption", "TEXT NOT NULL DEFAULT ''"),  # owner's caption
+)
+# At most one open (held or paid) package booking per guest, stay and dates: the database refuses a second one,
+# whatever process asks.
+PACKAGE_OPEN_ONCE = ("CREATE UNIQUE INDEX package_open_once ON package_bookings "
+                     "(property_id, phone, stay_id, check_in, check_out, companion_of) WHERE status IN ('hold', 'paid')")
 
 LEASE_TTL = 120  # seconds: a lease whose holder died is taken over after this (the holder's work takes far less)
 
@@ -213,41 +236,44 @@ def check_password(password: str, stored: str) -> bool:
 
 
 class ResortRepo:
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, url: str | None = None, schema: str | None = None) -> None:
+        """path: the SQLite file. url: a PostgreSQL URL instead (path then only names the folder for photos and logs);
+        schema: a Postgres schema to use (tests)."""
         self._lock = threading.RLock()
         self._tls = threading.local()  # the leases this thread holds (see guard)
+        self.path = str(path)
+        self.backend = "postgres" if url else "sqlite"
+        if url:
+            self._db: Any = pgdb.PgConnection(url, schema)
+            self._db.executescript(SCHEMA)
+            for table in pgdb.SEQ_TABLES:  # Postgres has no rowid: "ORDER BY rowid" reads this column instead
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS seq BIGINT GENERATED BY DEFAULT AS IDENTITY")
+            for table, col, ddl in LATER_COLUMNS:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}")
+            self._db.execute("CREATE INDEX IF NOT EXISTS chat_wamid ON chat(wamid)")
+            self._db.execute(PACKAGE_OPEN_ONCE.replace("INDEX package_open_once", "INDEX IF NOT EXISTS package_open_once"))
+            _keep_owner_rules_once(self)
+            self._share_room_type_photos()
+            return
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(SCHEMA)
-        have = {r["name"] for r in self._db.execute("PRAGMA table_info(bookings)")}
-        for col, ddl in (("payment_method", "TEXT NOT NULL DEFAULT ''"), ("payment_ref", "TEXT NOT NULL DEFAULT ''"),
-                         ("amount_paid", "INTEGER NOT NULL DEFAULT 0"), ("payment_note", "TEXT NOT NULL DEFAULT ''"),
-                         ("received_by", "TEXT NOT NULL DEFAULT ''"), ("checked_in_at", "TEXT"), ("checked_out_at", "TEXT"),
-                         ("room_numbers", "TEXT NOT NULL DEFAULT ''"), ("cancel_reason", "TEXT NOT NULL DEFAULT ''"),
-                         ("group_id", "TEXT NOT NULL DEFAULT ''"), ("advance_pct", "INTEGER NOT NULL DEFAULT 0"),
-                         ("terms", "TEXT NOT NULL DEFAULT '{}'")):
-            if col not in have:  # databases created before payment details were stored
-                self._db.execute(f"ALTER TABLE bookings ADD COLUMN {col} {ddl}")
-        if "wamid" not in {r["name"] for r in self._db.execute("PRAGMA table_info(chat)")}:
-            self._db.execute("ALTER TABLE chat ADD COLUMN wamid TEXT NOT NULL DEFAULT ''")
+        for table, col, ddl in LATER_COLUMNS:
+            if col not in {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}:  # an older database
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
         self._db.execute("CREATE INDEX IF NOT EXISTS chat_wamid ON chat(wamid)")
         _keep_owner_rules_once(self)
-        if "phone" not in {r["name"] for r in self._db.execute("PRAGMA table_info(package_bookings)")}:
-            self._db.execute("ALTER TABLE package_bookings ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
-        # migration package_companion_of: a companion's booking (its own enquiry, after a paid booking) gets its own column,
-        # so the open-booking index can tell it apart from the guest's booking for the same dates ('' = not a companion)
-        if "companion_of" not in {r["name"] for r in self._db.execute("PRAGMA table_info(package_bookings)")}:
-            self._db.execute("ALTER TABLE package_bookings ADD COLUMN companion_of TEXT NOT NULL DEFAULT ''")
-        if "caption" not in {r["name"] for r in self._db.execute("PRAGMA table_info(photo_info)")}:
-            self._db.execute("ALTER TABLE photo_info ADD COLUMN caption TEXT NOT NULL DEFAULT ''")  # owner's caption
-        # At most one open (held or paid) package booking per guest, stay and dates: the database refuses a second one,
-        # whatever process asks.
         old = self._db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='package_open_once'").fetchone()
         if old is None or "companion_of" not in (old["sql"] or ""):  # rebuilt once, with the companion column in the key
             self._db.execute("DROP INDEX IF EXISTS package_open_once")
-            self._db.execute("CREATE UNIQUE INDEX package_open_once ON package_bookings "
-                             "(property_id, phone, stay_id, check_in, check_out, companion_of) WHERE status IN ('hold', 'paid')")
+            self._db.execute(PACKAGE_OPEN_ONCE)
         self._share_room_type_photos()
+
+    def reopen(self) -> "ResortRepo":
+        """A second connection to the same database (as another process would have)."""
+        if self.backend == "postgres":
+            return ResortRepo(self.path, url=self._db._url, schema=self._db._schema)
+        return ResortRepo(self.path)
 
     def _share_room_type_photos(self) -> None:
         """Once (owner, 2026-11-27): a photo that is in EVERY room number of a room type (same id, file name or file)
@@ -285,12 +311,16 @@ class ResortRepo:
                 self._db.execute("UPDATE room_types SET data=? WHERE id=?",
                                  (json.dumps(data, ensure_ascii=False), row["id"]))
                 log.warning("shared photos: %s moved %d photo(s) to 'all rooms of this type'", data.get("name"), moved)
-        self._db.execute("INSERT OR IGNORE INTO events(id, at) VALUES(?, datetime('now'))", (mark,))
+        self._db.execute("INSERT INTO events(id, at) VALUES(?, ?) ON CONFLICT(id) DO NOTHING",
+                         (mark, datetime.now(timezone.utc).isoformat()))
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
+            if self.backend == "postgres":
+                self._db.begin()  # + a database-wide lock: one writer at a time, as BEGIN IMMEDIATE gives in SQLite
+            else:
+                self._db.execute("BEGIN IMMEDIATE")
             try:
                 yield self._db
             except BaseException:
@@ -379,8 +409,8 @@ class ResortRepo:
         self._run("DELETE FROM room_types WHERE id=?", (room_type_id,))
 
     def save_rate_rule(self, r: RateRule) -> RateRule:
-        self._run("INSERT INTO rate_rules(id, room_type_id, start, end, rate, label) VALUES(?,?,?,?,?,?) "
-                  "ON CONFLICT(id) DO UPDATE SET start=excluded.start, end=excluded.end, rate=excluded.rate, "
+        self._run('INSERT INTO rate_rules(id, room_type_id, start, "end", rate, label) VALUES(?,?,?,?,?,?) '
+                  'ON CONFLICT(id) DO UPDATE SET start=excluded.start, "end"=excluded."end", rate=excluded.rate, '
                   "label=excluded.label",
                   (r.id, r.room_type_id, r.start.isoformat(), r.end.isoformat(), r.rate, r.label))
         return r
@@ -583,7 +613,8 @@ class ResortRepo:
             row = db.execute("SELECT expires_at FROM package_leases WHERE key=?", (key,)).fetchone()
             if row is not None and row["expires_at"] > now.isoformat():
                 return False
-            db.execute("INSERT OR REPLACE INTO package_leases (key, token, expires_at) VALUES (?,?,?)",
+            db.execute("INSERT INTO package_leases (key, token, expires_at) VALUES (?,?,?) "
+                       "ON CONFLICT(key) DO UPDATE SET token=excluded.token, expires_at=excluded.expires_at",
                        (key, token, (now + timedelta(seconds=ttl_s)).isoformat()))
             return True
 
@@ -627,7 +658,7 @@ class ResortRepo:
             pb["units"], pb["occupancy"] = free[:len(occupancy)], occupancy
             try:
                 self._put_package(db, pb)
-            except sqlite3.IntegrityError as exc:  # the unique index: an open booking for these dates already exists
+            except pgdb.integrity_errors() as exc:  # the unique index: an open booking for these dates already exists
                 raise DuplicatePackageBooking(str(exc)) from None
 
     def package_holds_due(self, now: datetime) -> list[str]:
@@ -797,16 +828,16 @@ class ResortRepo:
         return self.upsert_guest(g)
 
     def list_guests(self, limit: int = 500) -> list[Guest]:
-        return [self._guest(r) for r in self._all("SELECT * FROM guests ORDER BY last_seen DESC LIMIT ?", (limit,))]
+        return [self._guest(r) for r in self._all("SELECT * FROM guests ORDER BY last_seen DESC NULLS LAST LIMIT ?", (limit,))]
 
     # ------------------------------------------------------------------ chat
 
     def add_chat(self, m: ChatMessage) -> int:
         """Store a message and return its id (a later message always has a bigger one)."""
         with self._lock:
-            cur = self._db.execute("INSERT INTO chat(phone, direction, text, at, source, wamid) VALUES(?,?,?,?,?,?)",
-                                   (m.phone, m.direction, m.text, _iso(m.at), m.source, m.wamid or ""))
-            return int(cur.lastrowid)
+            cur = self._db.execute("INSERT INTO chat(phone, direction, text, at, source, wamid) VALUES(?,?,?,?,?,?) "
+                                   "RETURNING id", (m.phone, m.direction, m.text, _iso(m.at), m.source, m.wamid or ""))
+            return int(cur.fetchone()[0])
 
     def save_photo_send(self, wamid: str, phone: str, kind: str, ref: str, property_id: str, room_type_id: str,
                         room_number: str, at: datetime) -> None:
@@ -815,8 +846,10 @@ class ResortRepo:
         changes later."""
         if not wamid:
             return
-        self._run("INSERT OR REPLACE INTO photo_sends(wamid, phone, kind, ref, property_id, room_type_id, room_number, at) "
-                  "VALUES(?,?,?,?,?,?,?,?)", (wamid, phone, kind, ref, property_id, room_type_id, room_number, _iso(at)))
+        self._run("INSERT INTO photo_sends(wamid, phone, kind, ref, property_id, room_type_id, room_number, at) "
+                  "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(wamid) DO UPDATE SET phone=excluded.phone, kind=excluded.kind, "
+                  "ref=excluded.ref, property_id=excluded.property_id, room_type_id=excluded.room_type_id, "
+                  "room_number=excluded.room_number, at=excluded.at", (wamid, phone, kind, ref, property_id, room_type_id, room_number, _iso(at)))
 
     def photo_infos(self) -> dict[str, dict[str, Any]]:
         """Every photo's info: ref (the stable photo id) -> {name: the uploaded file's name, sha: checksum of the file
@@ -828,7 +861,7 @@ class ResortRepo:
                         common: bool | None = None, caption: str | None = None) -> None:
         """Only the fields given change."""
         with self._lock:
-            self._db.execute("INSERT OR IGNORE INTO photo_info(ref) VALUES(?)", (ref,))
+            self._db.execute("INSERT INTO photo_info(ref) VALUES(?) ON CONFLICT(ref) DO NOTHING", (ref,))
             for col, value in (("name", name), ("sha", sha), ("caption", caption),
                                ("common", None if common is None else int(common))):
                 if value is not None:
@@ -858,7 +891,7 @@ class ResortRepo:
         return int(row["i"] or 0) if row else 0
 
     def list_chat(self, phone: str, limit: int = 100) -> list[ChatMessage]:
-        rows = self._all("SELECT * FROM (SELECT * FROM chat WHERE phone=? ORDER BY id DESC LIMIT ?) ORDER BY id",
+        rows = self._all("SELECT * FROM (SELECT * FROM chat WHERE phone=? ORDER BY id DESC LIMIT ?) AS recent ORDER BY id",
                          (phone, limit))
         return [ChatMessage(r["phone"], r["direction"], r["text"], _dt(r["at"]), r["source"], r["wamid"]) for r in rows]  # type: ignore[arg-type]
 
@@ -895,7 +928,8 @@ class ResortRepo:
     def mark_event_processed(self, event_id: str, now: datetime) -> bool:
         """True the first time an id is seen (webhook dedupe)."""
         with self._lock:
-            cur = self._db.execute("INSERT OR IGNORE INTO events(id, at) VALUES(?, ?)", (event_id, _iso(now)))
+            cur = self._db.execute("INSERT INTO events(id, at) VALUES(?, ?) ON CONFLICT(id) DO NOTHING",
+                                   (event_id, _iso(now)))
             return cur.rowcount == 1
 
     # ------------------------------------------------------------------ dashboard users
@@ -948,7 +982,7 @@ class ResortRepo:
     def add_refund(self, r: Refund) -> Refund:
         while self._one("SELECT 1 FROM refunds WHERE id=?", (r.id,)):  # short ids: draw again on a clash
             r.id = new_id("RF")
-        self._run("INSERT INTO refunds(id, booking_id, amount, at, method, ref, note, by) VALUES(?,?,?,?,?,?,?,?)",
+        self._run('INSERT INTO refunds(id, booking_id, amount, at, method, ref, note, "by") VALUES(?,?,?,?,?,?,?,?)',
                   (r.id, r.booking_id, r.amount, _iso(r.at), r.method, r.ref, r.note, r.by))
         return r
 
@@ -988,3 +1022,66 @@ class ResortRepo:
             cur = self._db.execute("DELETE FROM id_proofs WHERE delete_after IS NOT NULL AND delete_after < ?",
                                    (today.isoformat(),))
             return cur.rowcount
+
+
+# ------------------------------------------------------------------ which database
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_open_lock = threading.Lock()
+_imported: dict[str, str] = {}  # database URL -> "postgres" (ready) or "sqlite" (the import failed: SQLite is used)
+
+
+def sqlite_path() -> Path:
+    """RESORT_DB_PATH (default data/resort.sqlite3). On Postgres it still names the folder of photos and logs."""
+    return Path(os.environ.get("RESORT_DB_PATH") or PROJECT_ROOT / "data" / "resort.sqlite3")
+
+
+def database_url() -> str:
+    return os.environ.get("RESORT_DATABASE_URL", "").strip().strip("\"'")
+
+
+def open_repo() -> ResortRepo:
+    """The resort database: PostgreSQL when RESORT_DATABASE_URL is set, else the SQLite file at RESORT_DB_PATH.
+
+    The first time Postgres is used, an existing SQLite file is copied into it (all or nothing, row counts checked).
+    If that copy fails, the bot keeps running on the SQLite file, untouched, and the error is logged; the next start
+    tries again. The SQLite file is never changed or deleted by the copy, so it stays as a backup."""
+    path, url = sqlite_path(), database_url()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not url:
+        return ResortRepo(path)
+    with _open_lock:
+        if url not in _imported:
+            _imported[url] = _prepare_postgres(url, path)
+    if _imported[url] == "sqlite":
+        return ResortRepo(path)
+    return ResortRepo(path, url=url)
+
+
+def _prepare_postgres(url: str, path: Path) -> str:
+    try:
+        repo = ResortRepo(path, url=url)  # makes the tables
+    except Exception:
+        log.exception("RESORT DATABASE: cannot open PostgreSQL; using the SQLite file %s", path)
+        return "sqlite"
+    try:
+        if path.exists():
+            counts = pgdb.import_sqlite(repo._db, str(path))
+            if counts is not None:
+                log.warning("RESORT DATABASE: copied the SQLite file into PostgreSQL, rows per table: %s",
+                            ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+                ResortRepo(path, url=url)._db.close()  # the copied rows go through the start-up checks once more
+        log.warning("RESORT DATABASE: PostgreSQL")
+        return "postgres"
+    except Exception:
+        log.exception("RESORT DATABASE: copying %s into PostgreSQL failed (nothing was saved there); "
+                      "still using the SQLite file", path)
+        return "sqlite"
+    finally:
+        repo._db.close()
+
+
+def active_backend() -> str:
+    """'postgres' or 'sqlite' (for /health)."""
+    url = database_url()
+    return _imported.get(url, "not opened yet") if url else "sqlite"

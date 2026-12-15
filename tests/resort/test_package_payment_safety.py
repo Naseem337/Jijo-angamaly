@@ -83,8 +83,7 @@ def expire(w, pb_id: str) -> None:
 
 def second_process(w, fake: FakeCashfree):
     """Another process: its own bot and its own database connection to the same file."""
-    path = w.repo._db.execute("PRAGMA database_list").fetchone()["file"]
-    repo = ResortRepo(path)
+    repo = w.repo.reopen()
     bot = BookingBot(load_resort_config(), repo, w.wa, w.pay, w.clock, llm=lambda: w.llm)
     bot.payments = fake.provider()
     return SimpleNamespace(repo=repo, bot=bot, clock=w.clock, wa=w.wa, pay=w.pay, p2=w.p2, llm=w.llm)
@@ -165,7 +164,7 @@ def test_4_concurrent_inventory_allocation_across_processes_cannot_oversell(worl
     p = prop(w)
     doc = packages.doc_of(p)
     pkg, stay = packages.package_for(doc, 2), packages.stay_for(doc, "A-Frame")
-    repos = [ResortRepo(w.repo._db.execute("PRAGMA database_list").fetchone()["file"]) for _ in range(4)]
+    repos = [w.repo.reopen() for _ in range(4)]
 
     def attempt(i: int) -> str:
         bot = SimpleNamespace(repo=repos[i], config=w.bot.config)

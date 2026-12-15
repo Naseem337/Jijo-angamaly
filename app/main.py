@@ -82,7 +82,10 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, object]:
-        return {"status": "ok", "env": settings.app_env, "clients": sorted(runtime.clients)}
+        from app.resort.db import active_backend
+
+        return {"status": "ok", "env": settings.app_env, "clients": sorted(runtime.clients),
+                "resort_db": active_backend()}
 
     return app
 

@@ -26,12 +26,8 @@ def log_path(repo: Any) -> Path | None:
     """AGENT_TOKEN_LOG if set, else agent_tokens.jsonl next to the resort database file (None for an in-memory one)."""
     if env := os.environ.get("AGENT_TOKEN_LOG", "").strip():
         return Path(env)
-    try:
-        row = repo._db.execute("PRAGMA database_list").fetchone()
-        db_file = row["file"] if row is not None else ""
-    except Exception:
-        return None
-    return Path(db_file).parent / FILE_NAME if db_file else None
+    db_file = getattr(repo, "path", "")  # the SQLite file (on Postgres: RESORT_DB_PATH, the folder for files)
+    return Path(db_file).parent / FILE_NAME if db_file and db_file != ":memory:" else None
 
 
 def row(result: Any, phone: str, at: str) -> dict[str, Any]:
