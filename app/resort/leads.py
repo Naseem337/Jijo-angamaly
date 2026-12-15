@@ -36,7 +36,8 @@ def save_lead(repo: ResortRepo, phone: str, now: datetime, **fields: Any) -> Non
     data.update({k: v for k, v in fields.items() if k in COLS and v is not None})
     values = [data[c] if data[c] is not None else ("" if c not in ("check_in", "check_out") else None) for c in COLS]
     values = [0 if c in ("adults", "children", "rooms") and v in ("", None) else v for c, v in zip(COLS, values)]
-    repo._run(f"INSERT OR REPLACE INTO leads(phone, {', '.join(COLS)}, updated_at) VALUES(?, {', '.join('?' * len(COLS))}, ?)",
+    repo._run(f"INSERT INTO leads(phone, {', '.join(COLS)}, updated_at) VALUES(?, {', '.join('?' * len(COLS))}, ?) "
+              f"ON CONFLICT(phone) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in (*COLS, 'updated_at'))}",
               (phone, *values, now.astimezone(timezone.utc).isoformat()))
 
 

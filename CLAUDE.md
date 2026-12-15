@@ -214,6 +214,14 @@ local `.env` override can't change test results.
   region sfo, auto-deploys from GitHub main). SQLite on a Railway **volume at /data** (`RESORT_DB_PATH=/data/resort.sqlite3`),
   so dashboard data survives redeploys. Variables: `data/railway_resort.env` (git-ignored); Railway also got the local `.env`
   pasted, which is harmless.
+- **Database → Railway PostgreSQL (user, 2026-12-15).** Set `RESORT_DATABASE_URL=${{Postgres.DATABASE_URL}}` on the
+  resort service. On the first start with it, `open_repo()` (app/resort/db.py) copies the SQLite file at `RESORT_DB_PATH` into
+  Postgres once (one transaction, row counts checked, mark `migration:from_sqlite` in `events`); if that fails it logs
+  `RESORT DATABASE: ... failed` and keeps running on SQLite. `/health` shows `resort_db`. The SQLite file is never
+  changed (it's the backup; unset the variable to go back to it, but it misses everything written since). **Keep the
+  /data volume**: photos and the token log stay there. SQL stays in the SQLite dialect; app/resort/pgdb.py translates it
+  (`?`→`%s`, `rowid`→`seq`, TEXT COLLATE "C", one writer at a time via `pg_advisory_xact_lock`). Run the resort tests on
+  Postgres with `RESORT_TEST_PG_URL=<empty test database>`; never point it at the live one.
 - Dashboard: /resort/admin/, login `owner@resort.local` + `RESORT_OWNER_PASSWORD`. Meta webhook points at
   <railway>/resort/webhook (`scripts/set_resort_webhook.py <url>`). The resort Render service is **suspended**; never run
   `scripts/dev_resort.py` unless you mean to move WhatsApp to the laptop.

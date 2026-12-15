@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from app.core.clock import IST
-from app.resort.db import ResortRepo
+from app.resort.db import ResortRepo, database_url, open_repo, sqlite_path
 from app.resort.paying import DESK_METHODS, METHODS, method_label
 from app.resort.models import DashboardUser, Property
 from app.settings import PROJECT_ROOT, get_settings
@@ -29,13 +29,12 @@ _lock = threading.Lock()
 
 
 def get_repo() -> ResortRepo:
-    """One ResortRepo per database path (RESORT_DB_PATH, default data/resort.sqlite3)."""
-    path = os.environ.get("RESORT_DB_PATH") or str(PROJECT_ROOT / "data" / "resort.sqlite3")
+    """One ResortRepo per database (RESORT_DATABASE_URL, else the SQLite file RESORT_DB_PATH)."""
+    key = f"{database_url()}|{sqlite_path()}"
     with _lock:
-        if path not in _repos:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            _repos[path] = ResortRepo(path)
-        return _repos[path]
+        if key not in _repos:
+            _repos[key] = open_repo()
+        return _repos[key]
 
 
 def now_utc() -> datetime:
