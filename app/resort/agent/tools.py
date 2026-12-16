@@ -24,6 +24,7 @@ from typing import Any
 
 from app.providers.llm import ToolSpec
 from app.resort import availability as av
+from app.resort import photo_dups as pd
 from app.resort.agent import conversation, holds
 from app.resort.agent import photos_plan as pp
 from app.resort.agent.facts import team_number
@@ -1350,8 +1351,11 @@ class AgentTools:
         the itinerary, then the common data (food menu and BBQ line). The owner's words only."""
         if prop is not None:
             sent = pp.sent_refs(self.bot, self.phone, self.out)
+            # live, 2026-12-16: a stay's photo that is also in the common photos (the same file or name) goes under the
+            # stay's name, never here: sent here first, the stay (A-Frame) got no label and no photo of its own
+            stays = pd.SentPhotos({r for st in packages.enabled_stays(doc) for r in packages.photo_refs_of(st)}, sent.info)
             common = [r for r in dict.fromkeys([*prop.photo_urls, *(c["ref"] for c in doc["common_photos"])])
-                      if r not in sent]
+                      if r not in sent and r not in stays]
             if common:
                 self.out.photos(f"common_photos:{len(common)}", common)
         self.out.text(f"package:{pkg['id']}", packages.header_text(pkg))

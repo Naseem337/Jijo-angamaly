@@ -96,3 +96,26 @@ def test_per_person_dates_send_the_common_photos_and_video_before_the_package(wo
     keys = [k for k, _, _ in sent]
     assert keys[0] == "common_photos:2" and keys[1].startswith("package:") and sent[0][2] == common
     assert w.wa.sent[0][1] == "image" and w.wa.sent[1][1] == "video"
+
+
+def test_a_stay_photo_also_in_the_common_photos_still_goes_under_the_stays_name(world, tmp_path, monkeypatch):
+    """Live, 2026-12-16: the A-Frame photo was also in the common photos; sent there first, A-Frame got no label and no
+    photo. It now goes only under *A-Frame*; the common send keeps the rest."""
+    from test_kanthalloor_packages import call, setup
+    monkeypatch.setenv("RESORT_DB_PATH", str(tmp_path / "media" / "r.sqlite3"))
+    monkeypatch.setattr(ph, "_shrink", lambda data: None)
+    w = world
+    doc = setup(w)
+    view, aframe = ph.save_photo(b"\x89PNG\r\n\x1a\n" + b"view" * 9), ph.save_photo(b"\x89PNG\r\n\x1a\n" + b"af" * 9)
+    from app.resort import packages
+    packages.stay_for(doc, "A-Frame")["photos"] = [{"ref": aframe}]
+    w.repo.save_package_doc(w.p2.id, doc, expected_version=w.repo.get_property(w.p2.id).packages_version)
+    prop = w.repo.get_property(w.p2.id)
+    prop.photo_urls = [view, aframe]
+    w.repo.save_property(prop)
+    _, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
+                                         "adults": 2}, said="Kanthalloor 10 nov to 12 nov 2 persons")
+    by_key = {k: (t, refs) for k, t, refs in sent}
+    assert by_key["common_photos:1"][1] == [view]
+    label = next(k for k, t, _ in sent if t == "*A-Frame*")
+    assert by_key[label.replace("stay_label", "stay_photos")][1] == [aframe]
