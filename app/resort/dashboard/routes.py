@@ -909,7 +909,8 @@ def properties_list(request: Request, auth: Auth = Depends(require_user)):
     rows = []
     for p in auth.properties(repo):
         types = repo.list_room_types(p.id, False)
-        cover = next(iter(p.photo_urls), "") or next((rt.photo_urls[0] for rt in types if rt.photo_urls), "")
+        cover = next((r for r in p.photo_urls if not r.lower().endswith(".mp4")), "") or \
+            next((rt.photo_urls[0] for rt in types if rt.photo_urls), "")
         rows.append((p, types, cover))
     return page(request, "properties.html", auth, nav="properties", rows=rows)
 
@@ -990,9 +991,11 @@ def duplicate_photos(request: Request, auth: Auth = Depends(require_owner), msg:
                 f"<input type='hidden' name='keep' value='{escape(_place_key(pl))}'>"
                 f"<input type='hidden' name='common' value='{c}'><button>{label}</button></form>"
                 for c, label in (("0", "Keep here, remove others"),))
+            look = f"src='{escape(pl.ref)}' style='width:200px;height:140px;object-fit:cover;border-radius:6px'"
+            shown = (f"<video {look} preload='metadata' muted></video>" if pl.ref.lower().endswith(".mp4")
+                     else f"<img {look}>")
             parts.append(f"<figure style='margin:0;width:200px'><a href='{escape(pl.ref)}' target='_blank'>"
-                         f"<img src='{escape(pl.ref)}' style='width:200px;height:140px;object-fit:cover;"
-                         f"border-radius:6px'></a><figcaption style='font-size:13px'>"
+                         f"{shown}</a><figcaption style='font-size:13px'>"
                          f"{escape(i.get('name') or '(file name not known)')}<br>{escape(pl.where)}{tag}{buttons}"
                          "</figcaption></figure>")
         parts.append("</div></section>")
@@ -1176,8 +1179,12 @@ async def _photo_form(request: Request, auth: Auth):
     return form
 
 
-async def _apply_photos(request: Request, auth: Auth, photos: list[str]) -> tuple[list[str], str]:
-    """Upload / remove / make-cover / Common on a photo list. Returns the new list and a toast message."""
+async def _apply_photos(request: Request, auth: Auth, photos: list[str], *,
+                        videos: bool = False) -> tuple[list[str], str]:
+    """Upload / remove / make-cover / Common on a photo list. Returns the new list and a toast message. `videos`: the
+    list also takes videos (the property's own photos, common to every guest; owner, 2026-12-16)."""
+    from starlette.concurrency import run_in_threadpool
+
     from app.resort import photo_dups as pd
     from app.resort import photos as ph
     form = await _photo_form(request, auth)
@@ -1185,7 +1192,7 @@ async def _apply_photos(request: Request, auth: Auth, photos: list[str]) -> tupl
     action, ref = str(form.get("action", "upload")), str(form.get("ref", ""))
     if action == "remove" and ref in photos:
         _drop_file(repo, ref)
-        return [x for x in photos if x != ref], "Photo removed"
+        return [x for x in photos if x != ref], "Video removed" if ph.is_video(ref) else "Photo removed"
     if action == "cover" and ref in photos:
         return [ref] + [x for x in photos if x != ref], "Cover photo set"
     if action == "common" and ref in photos:  # owner, 2026-11-27: a resort photo (courtyard, beach), not a room's
@@ -1218,11 +1225,20 @@ async def _apply_photos(request: Request, auth: Auth, photos: list[str]) -> tupl
         return photos, "Photo order saved"
     files = [f for f in form.getlist("photos") if hasattr(f, "read")]
     caption = str(form.get("caption", "")).strip()[:200]
-    added, problem, warn = 0, "", []
+    added, added_videos, problem, warn = 0, 0, "", []
     for upload in files:  # no limit (client, 2026-11-19): every photo the owner uploads is kept and sent
         try:
-            data = await upload.read()
-            new = ph.save_photo(data)
+            head = await upload.read(16)
+            await upload.seek(0)
+            if ph.is_video_upload(head, getattr(upload, "content_type", "") or "", getattr(upload, "filename", "") or ""):
+                if not videos:
+                    raise ph.PhotoError("Videos go in the property's Photos & videos section (sent to every guest).")
+                # a phone video is big and takes a while to make WhatsApp-ready: from disk, off the event loop (the
+                # WhatsApp webhook keeps answering meanwhile)
+                new = await run_in_threadpool(ph.save_video_file, upload.file, getattr(upload, "size", None))
+                added_videos += 1
+            else:
+                new = ph.save_photo(await upload.read())
             name = pd.clean_name(getattr(upload, "filename", "") or "")
             repo.save_photo_info(new, name=name, sha=pd.sha_of_file(new), caption=caption)
             info = pd.infos(repo)
@@ -1238,7 +1254,10 @@ async def _apply_photos(request: Request, auth: Auth, photos: list[str]) -> tupl
         return photos, "!" + problem
     if not added:
         return photos, "!Choose one or more photos first"
-    message = f"{added} photo{'s' if added != 1 else ''} added" + (f" ({problem})" if problem else "")
+    shots = added - added_videos
+    message = " and ".join(([f"{shots} photo{'s' if shots != 1 else ''}"] if shots else []) +
+                           ([f"{added_videos} video{'s' if added_videos != 1 else ''}"] if added_videos else []))
+    message += " added" + (f" ({problem})" if problem else "")
     if warn:
         message = "!" + message + ". A photo with this name/file already exists in " + \
             ", ".join(dict.fromkeys(warn)) + " (see Duplicate photos)."
@@ -1257,7 +1276,7 @@ def _drop_file(repo, ref: str) -> None:
 async def property_photos(property_id: str, request: Request, auth: Auth = Depends(require_user)):
     repo = get_repo()
     p = _prop(repo, auth, property_id)
-    p.photo_urls, message = await _apply_photos(request, auth, list(p.photo_urls))
+    p.photo_urls, message = await _apply_photos(request, auth, list(p.photo_urls), videos=True)
     repo.save_property(p)
     raise redirect(toast_url(f"{BASE}/properties/{p.id}#photos", message))
 

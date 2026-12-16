@@ -217,7 +217,8 @@ def _send_exact(bot: Any, phone: str, text: str) -> bool:
 def send_photos(bot: Any, phone: str, refs: list[str]) -> int:
     """The agent's photo sender (bot._send_photos plus the room map): each photo is uploaded and sent, logged in the
     chat with its WhatsApp id, and that id is saved with the photo id and its room AT SENDING (photo_map), from
-    whichever thread sends it. One bad photo never stops the rest."""
+    whichever thread sends it. One bad photo never stops the rest. A video among the resort's photos (owner,
+    2026-12-16) goes as a WhatsApp video, logged as '[photo] <ref>' like a photo, so it is never sent twice."""
     from app.resort import photos as ph
 
     sent = 0
@@ -227,7 +228,7 @@ def send_photos(bot: Any, phone: str, refs: list[str]) -> int:
             continue
         try:
             media_id = bot.wa.upload_media(path.read_bytes(), ph.mime_of(path), path.name)
-            wamid = bot.wa.send_image(phone, media_id, "")
+            wamid = (bot.wa.send_video if ph.is_video(ref) else bot.wa.send_image)(phone, media_id, "")
         except Exception as exc:
             log.warning("Photo send failed: %s", exc)
             continue

@@ -765,8 +765,26 @@
     - guest: "Kanthalloor, 10 Dec to 12 Dec, 2 adults, tent"
       expect_tools: [update_enquiry]
       must_not: ['reply "yes"', "to confirm the booking"]
+    - guest: "tent"
+      expect_tools: [update_enquiry]
+      must_not: ['reply "yes"', "to confirm the booking"]
     - guest: "Rahul 9847011111"
       expect_tools: [confirm_package]
+
+# owner, 2026-12-16: a stay named before or with the dates ("tent, 10-12 Dec, 2 adults") still gets the package details,
+# every free stay's photos and "Which one do you prefer ?"; the guest's answer is the stay, then only name / mobile.
+- id: per_person_named_stay_still_gets_the_question
+  lang: en
+  turns:
+    - guest: "Tent in Kanthalloor, 10 Dec to 12 Dec, 2 adults"
+      expect_tools: [update_enquiry]
+      expect_sent: [package, itinerary, ask_stay]
+      not_sent: [ask_contact, pkg_summary]
+    - guest: "tent"
+      expect_tools: [update_enquiry]
+      expect_args: {update_enquiry: {stay_type: tent}}
+      expect_sent: [ask_contact]
+      must_not: ['reply "yes"', "Total"]
 
 # owner, 2026-12-15: a per-person resort, dates and adults known -> code sends the package (description, itinerary, food
 # menu), every photo of each free stay under its name, then "Which one do you prefer ?". The pick -> only the name /

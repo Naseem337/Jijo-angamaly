@@ -67,6 +67,10 @@ class FakeWA:
         self.sent.append((to, "image", media_id))
         return f"wamid.img{len(self.sent)}"  # each photo its own id (a swipe-reply finds it)
 
+    def send_video(self, to, media_id, caption=""):
+        self.sent.append((to, "video", media_id))
+        return f"wamid.vid{len(self.sent)}"
+
     def send_document(self, to, media_id, filename, caption=""):
         self.sent.append((to, "document", filename))
         return "wamid.x"
