@@ -206,6 +206,18 @@ def test_location_contact_and_video_get_the_unsupported_line(agent, kind):
     assert agent.wa.texts() == [t("unsupported", "en")] and agent.llm.calls == []
 
 
+def test_a_pdf_gets_the_unsupported_line_and_the_dashboard_shows_what_came(agent):
+    assert send(agent, m(kind="document", media_id="d1", mime_type="application/pdf", filename="menu.pdf")) == "unsupported"
+    assert any(c.text == "[document] menu.pdf (application/pdf)" for c in agent.repo.list_chat(GUEST))
+
+
+def test_a_photo_sent_as_a_document_is_taken_as_a_photo(agent):
+    """Live, 2026-12-16: a photo shared from another app arrives as a 'document'; it is a photo, never 'type please'."""
+    send(agent, m(kind="document", media_id="d2", mime_type="image/jpeg", filename="IMG_1.jpg"), answer("Nice photo."))
+    assert t("unsupported", "en") not in agent.wa.texts() and agent.llm.calls
+    assert any(c.text.startswith("[image]") for c in agent.repo.list_chat(GUEST))
+
+
 # --------------------------------------------------------------------------- swipe-reply
 
 

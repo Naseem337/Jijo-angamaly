@@ -24,6 +24,8 @@ class InboundMessage:
     profile_name: str | None = None
     context_id: str | None = None  # the message this one replies to (e.g. an alert)
     reply_id: str | None = None  # id of the tapped list row / reply button (interactive messages)
+    mime_type: str = ""  # media: the file's type as WhatsApp reports it (a "document" can be a photo or an audio clip)
+    filename: str = ""  # documents: the file's name
 
     @property
     def is_text(self) -> bool:
@@ -120,5 +122,7 @@ def parse_webhook(payload: dict[str, Any], phone_number_id: str) -> list[Inbound
                     profile_name=names.get(msg.get("from")),
                     context_id=(msg.get("context") or {}).get("id"),
                     reply_id=_reply_id_of(msg),
+                    mime_type=str(media.get("mime_type") or ""),
+                    filename=str(media.get("filename") or ""),
                 ))
     return found
