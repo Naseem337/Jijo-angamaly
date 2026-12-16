@@ -76,3 +76,23 @@ def test_a_guest_asking_for_the_resorts_photos_gets_the_video_too(pw, tmp_path, 
     assert keys(items) == ["photos:4"] and items[0][2] == [*w.general, video]
     assert [kind for to, kind, _ in w.wa.sent if kind in ("image", "video")] == ["image", "image", "image", "video"]
     assert photo_rows(w)[-1] == video
+
+
+def test_per_person_dates_send_the_common_photos_and_video_before_the_package(world, tmp_path, monkeypatch):
+    """Owner, 2026-12-16: the resort's common photos and videos (not sent yet) go before the package details."""
+    from test_kanthalloor_packages import call, setup
+    monkeypatch.setenv("RESORT_DB_PATH", str(tmp_path / "media" / "r.sqlite3"))
+    monkeypatch.setattr(ph, "find_ffmpeg", lambda: None)
+    monkeypatch.setattr(ph, "_shrink", lambda data: None)
+    w = world
+    setup(w)
+    (tmp_path / "walk.mp4").write_bytes(MP4)
+    common = [ph.save_photo(b"\x89PNG\r\n\x1a\n" + b"v" * 40), ph.save_video(tmp_path / "walk.mp4")]
+    prop = w.repo.get_property(w.p2.id)
+    prop.photo_urls = common
+    w.repo.save_property(prop)
+    _, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
+                                         "adults": 2}, said="Kanthalloor 10 nov to 12 nov 2 persons")
+    keys = [k for k, _, _ in sent]
+    assert keys[0] == "common_photos:2" and keys[1].startswith("package:") and sent[0][2] == common
+    assert w.wa.sent[0][1] == "image" and w.wa.sent[1][1] == "video"

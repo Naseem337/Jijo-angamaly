@@ -10,6 +10,7 @@ BookingBot.handle() sends a message here when AGENT_MODE=agent (the default stay
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from datetime import datetime
 from typing import Any
@@ -112,6 +113,10 @@ def _handle(bot: Any, msg: Any, now: Any, phone: str, dry_run: bool) -> str:
     box = bot_outbox(bot, phone, dry_run=dry_run)
     lang = I18N_LANG[Enquiry.load(bot.repo, phone).language]
 
+    if msg.type == "document":  # live, 2026-12-16: a photo or an audio clip shared from another app arrives as a document
+        mime = (getattr(msg, "mime_type", "") or "").lower()
+        if mime.startswith(("image/", "audio/")):
+            msg = dataclasses.replace(msg, type=mime.split("/")[0])
     text, source = (msg.text or "").strip(), "text"
     voice_note = ""
     if msg.type == "audio":
@@ -130,7 +135,8 @@ def _handle(bot: Any, msg: Any, now: Any, phone: str, dry_run: bool) -> str:
         text = IMAGE_NOTE + (f": {text}" if text else "")
         source = "image"
     elif not msg.is_text or not text:
-        bot.repo.add_chat(Chat(phone, "in", f"[{msg.type}]", now, "text"))
+        what = " ".join(x for x in (getattr(msg, "filename", ""), f"({msg.mime_type})" if getattr(msg, "mime_type", "") else "") if x)
+        bot.repo.add_chat(Chat(phone, "in", f"[{msg.type}] {what}".strip(), now, "text"))  # what really came, for the team
         if msg.type in SILENT_TYPES:  # reactions, stickers, edits, system events, empty texts: no reply
             return "silent"
         box.text("unsupported", t("unsupported", lang))  # location, contacts, video, documents ...

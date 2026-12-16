@@ -1343,9 +1343,17 @@ class AgentTools:
         return done(True, facts, SENT_NOTE + (" The old payment link is closed: a new summary and link follow the guest's "
                                               "answer to the extra-bed question." if closed_link else ""))
 
-    def _send_package(self, pkg: dict[str, Any], doc: dict[str, Any], photos: list[str] | None) -> None:
-        """Flow step 6, in the owner's order, sent by code: the header and inclusions, the photos (when a stay is chosen),
+    def _send_package(self, pkg: dict[str, Any], doc: dict[str, Any], photos: list[str] | None,
+                      prop: Property | None = None) -> None:
+        """Flow step 6, in the owner's order, sent by code: the resort's common photos and videos not sent yet (owner,
+        2026-12-16: always before the package details), the header and inclusions, the photos (when a stay is chosen),
         the itinerary, then the common data (food menu and BBQ line). The owner's words only."""
+        if prop is not None:
+            sent = pp.sent_refs(self.bot, self.phone, self.out)
+            common = [r for r in dict.fromkeys([*prop.photo_urls, *(c["ref"] for c in doc["common_photos"])])
+                      if r not in sent]
+            if common:
+                self.out.photos(f"common_photos:{len(common)}", common)
         self.out.text(f"package:{pkg['id']}", packages.header_text(pkg))
         if photos:
             self.out.photos(f"package_photos:{pkg['id']}", photos)
@@ -1353,10 +1361,11 @@ class AgentTools:
         if doc["common_text"].strip():
             self.out.text("common_data", doc["common_text"].strip())
 
-    def _show_package(self, pkg: dict[str, Any], doc: dict[str, Any], enq: Enquiry) -> None:
-        """Owner, 2026-12-15: the package's details (description, itinerary, food menu), once per package in a chat."""
+    def _show_package(self, pkg: dict[str, Any], doc: dict[str, Any], enq: Enquiry, prop: Property) -> None:
+        """Owner, 2026-12-15: the package's details (description, itinerary, food menu), once per package in a chat,
+        after the resort's common photos and videos not sent yet."""
         if enq.package_shown != pkg["id"]:
-            self._send_package(pkg, doc, None)
+            self._send_package(pkg, doc, None, prop)
             enq.package_shown = pkg["id"]
 
     def _send_stay_photos(self, stay: dict[str, Any]) -> int:
@@ -1502,7 +1511,7 @@ class AgentTools:
                                     "stay_types_free": []},
                             "No stay is free for these dates and this group (stay_problems). Say the reason in one short line "
                             "in your own words and offer other dates. Do not hand off unless the guest asks for a person.")
-            self._show_package(pkg, doc, enq)
+            self._show_package(pkg, doc, enq, prop)
             if notice:
                 self.out.text("stay_notice", notice)
             for s in free:
@@ -1554,7 +1563,7 @@ class AgentTools:
             enq.package_confirmed = False
         # owner, 2026-12-15: the package details (once per package), the stay's photos not sent yet, then ONLY the name /
         # mobile ask (never a 'yes'); the glimpse of the enquiry and the payment link follow them (confirm_package)
-        self._show_package(pkg, doc, enq)
+        self._show_package(pkg, doc, enq, prop)
         if notice:
             self.out.text("stay_notice", notice)
         self._send_stay_photos(stay)
@@ -2580,7 +2589,7 @@ class AgentTools:
             if enq.package_shown == pkg["id"] or (itinerary and itinerary in outs):
                 facts["itinerary_already_sent_above"] = True
             elif itinerary:
-                self._send_package(pkg, doc, None)
+                self._send_package(pkg, doc, None, prop)
                 facts["itinerary_sent"] = True
         enq.save(bot.repo, self.phone)
         return self._result(True, facts, start, enq, STAY_DETAILS_NOTE + ("" if refs else " " + NO_PHOTO_NOTE))
