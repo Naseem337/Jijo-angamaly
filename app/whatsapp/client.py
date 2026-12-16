@@ -123,6 +123,14 @@ class WhatsAppClient:
         data = self._post({"recipient_type": "individual", "to": to_wa_id(to), "type": "image", "image": image})
         return data["messages"][0]["id"]
 
+    def send_video(self, to: str, media_id: str, caption: str = "") -> str:
+        """Send an uploaded MP4 (H.264 + AAC, at most 16 MB) with an optional caption (max 1024 chars)."""
+        video: dict[str, str] = {"id": media_id}
+        if caption:
+            video["caption"] = caption[:1024]
+        data = self._post({"recipient_type": "individual", "to": to_wa_id(to), "type": "video", "video": video})
+        return data["messages"][0]["id"]
+
     def send_document(self, to: str, media_id: str, filename: str, caption: str = "") -> str:
         """Send an uploaded file (a PDF invoice) as a document with its file name."""
         document: dict[str, str] = {"id": media_id, "filename": filename}

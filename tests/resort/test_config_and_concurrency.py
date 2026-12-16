@@ -105,6 +105,7 @@ def test_5_a_dashboard_price_change_reaches_the_next_enquiry(world):
     res, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
                                            "adults": 2, "stay_type": "Tent"},
                      said="Kanthalloor 10 nov to 12 nov 2 persons tent")
+    res, sent = call(w, "update_enquiry", {"stay_type": "Tent"}, said="tent")  # the answer to 'Which one do you prefer ?'
     assert res["facts"]["stay"] == "Tent"
     _, sent = contact(w)
     glimpse = next(text for key, text, _ in sent if key == "pkg_summary")  # the glimpse the guest sees, with the link

@@ -36,9 +36,11 @@ TENT_ADVANCE = 3400  # Tent, 2 adults, 2 nights: 2 x 3,400 = 6,800 at 50 %
 # ----------------------------------------------------------------------------- helpers
 
 def enquire(w):
-    """The guest asks for the Tent for two nights: the summary is sent and next_step is confirm_stay."""
-    return call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": CI.isoformat(), "check_out": CO.isoformat(),
-                                      "adults": 2, "stay_type": "Tent"}, said="Kanthalloor 10 nov to 12 nov 2 persons tent")
+    """The guest asks for the Tent for two nights. The stay question still goes first (owner, 2026-12-16); the answer
+    'tent' picks it and next_step is confirm_stay."""
+    call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": CI.isoformat(), "check_out": CO.isoformat(),
+                               "adults": 2, "stay_type": "Tent"}, said="Kanthalloor 10 nov to 12 nov 2 persons tent")
+    return call(w, "update_enquiry", {"stay_type": "Tent"}, said="tent")
 
 
 def confirm(w):

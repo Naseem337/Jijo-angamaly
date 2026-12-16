@@ -138,6 +138,8 @@ def test_the_agent_never_offers_or_adds_bbq_while_it_is_off(world):
     res, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
                                            "adults": 2, "stay_type": "Tent", "bbq_kg": 3},
                      said="Kanthalloor 10 nov to 12 nov 2 persons tent bbq 3 kg")
+    assert not any("BBQ" in text for _, text, _ in sent)
+    res, sent = call(w, "update_enquiry", {"stay_type": "Tent", "bbq_kg": 3}, said="tent")  # the answer to the question
     assert res["facts"]["bbq"] is None and res["facts"]["bbq_kg"] == 0  # off: never offered, never charged
     assert not any("BBQ" in text for _, text, _ in sent)
     _, sent = contact(w)
@@ -304,3 +306,17 @@ def test_a_full_stay_is_said_the_free_one_offered_and_it_goes_ahead_only_after_t
     res, sent = call(w, "update_enquiry", {**DATES, "stay_type": "Tent"}, said="ok")
     assert [k for k, _, _ in sent] == ["ask_contact"]  # photos already sent: only the name / mobile ask
     assert res["facts"]["stay"] == "Tent" and Enquiry.load(w.repo, GUEST).stay_offered is None
+
+
+def test_a_stay_named_with_the_dates_still_gets_every_stay_and_the_question(world):
+    """Owner, 2026-12-16: 'tent, 10-12 Nov, 2 adults' -> package details, every free stay's photos, 'Which one do you
+    prefer ?'; the guest's answer to that question is the stay (then name and mobile)."""
+    w = world
+    setup(w)
+    res, sent = call(w, "update_enquiry", {"place": "Kanthalloor", "check_in": "2026-11-10", "check_out": "2026-11-12",
+                                           "adults": 2, "stay_type": "Tent"}, said="Kanthalloor 10 nov to 12 nov 2 persons tent")
+    keys = [k for k, _, _ in sent]
+    assert res["next_step"] == "ask_stay" and keys[-1] == "ask_stay" and "ask_contact" not in keys
+    assert next(t for k, t, _ in sent if k == "ask_stay").startswith("Which one do you prefer ?")
+    res, sent = call(w, "update_enquiry", {"stay_type": "Tent"}, said="tent")
+    assert res["facts"]["stay"] == "Tent" and "ask_contact" in [k for k, _, _ in sent]

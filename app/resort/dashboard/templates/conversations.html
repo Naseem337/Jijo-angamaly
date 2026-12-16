@@ -7,7 +7,7 @@
   .live-badge i{width:8px;height:8px;border-radius:50%;background:#16a34a;animation:livepulse 1.6s infinite}
   .live-badge.off{color:#9ca3af}.live-badge.off i{background:#9ca3af;animation:none}
   @keyframes livepulse{0%{box-shadow:0 0 0 0 rgba(22,163,74,.5)}70%{box-shadow:0 0 0 7px rgba(22,163,74,0)}100%{box-shadow:0 0 0 0 rgba(22,163,74,0)}}
-  .bubble img{display:block;max-width:220px;max-height:220px;border-radius:8px}
+  .bubble img,.bubble video{display:block;max-width:220px;max-height:220px;border-radius:8px}
   .sysline{align-self:center;font-size:11px;color:#6b7280;background:#eef0f3;border-radius:10px;padding:2px 10px;margin:4px 0}
   .who{font-weight:600;margin-right:4px}
   .convo .when{font-size:11px;color:#6b7280;white-space:nowrap;align-self:flex-start}
@@ -18,7 +18,7 @@
   <section class="card list-pane" id="list">
     {% for c in convos %}<a class="convo {{ 'active' if c.phone == current }}" href="{{ BASE }}/conversations/{{ c.phone|urlq }}">
       <span class="avatar">{{ (c.name or c.phone[-2:])[:1]|upper }}</span>
-      <span class="meta"><b>{{ c.name or c.phone }}</b>{% if c.paused %}<em class="flag">Human</em>{% endif %}<small>{{ ('AI: ' if c.direction == 'out' else '') ~ ('Photo' if c.text.startswith('[photo]') else c.text) }}</small></span>
+      <span class="meta"><b>{{ c.name or c.phone }}</b>{% if c.paused %}<em class="flag">Human</em>{% endif %}<small>{{ ('AI: ' if c.direction == 'out' else '') ~ ((('Video' if c.text.lower().endswith('.mp4') else 'Photo')) if c.text.startswith('[photo]') else c.text) }}</small></span>
       {% if c.at %}<span class="when">{{ c.at|ist('%I:%M %p') }}</span>{% endif %}</a>
     {% else %}{{ empty("No conversations yet") }}{% endfor %}
   </section>
@@ -26,7 +26,7 @@
     {% if current %}
     <div class="chat-head"><a class="back" href="{{ BASE }}/conversations">‹</a><b>{{ (guest.name if guest and guest.name else current) }}</b><small>{{ current }}</small>
       <form method="post" action="{{ BASE }}/conversations/{{ current|urlq }}/pause">{{ csrf_field(csrf) }}<input type="hidden" name="pause" value="{{ 0 if paused else 1 }}"><button class="btn {{ 'primary' if paused else '' }} sm">{{ 'Resume bot' if paused else 'Pause bot' }}</button></form></div>
-    <div class="chat" id="chat">{% for m in chat %}{% if m.text == '[restart]' %}<div class="sysline">New conversation</div>{% elif m.text.startswith('[photo] ') %}<div class="bubble out"><img src="{{ m.text[8:] }}" alt="Photo" loading="lazy"><small>{{ m.at|ist('%d %b, %I:%M %p') }}</small></div>{% elif m.text.startswith('[') and m.direction != 'in' and ']' in m.text[:20] %}<div class="sysline">{{ m.text }}</div>{% else %}<div class="bubble {{ 'in' if m.direction == 'in' else 'out' }}">{{ m.text }}<small>{% if m.direction == 'out' %}<span class="who">{{ 'Staff' if m.source == 'staff' else 'AI' }}</span>{% endif %}{{ m.at|ist('%d %b, %I:%M %p') }}{% if m.source == 'voice' %} · voice note{% endif %}</small></div>{% endif %}{% endfor %}</div>
+    <div class="chat" id="chat">{% for m in chat %}{% if m.text == '[restart]' %}<div class="sysline">New conversation</div>{% elif m.text.startswith('[photo] ') %}<div class="bubble out">{% if m.text.lower().endswith('.mp4') %}<video src="{{ m.text[8:] }}" controls preload="metadata" playsinline></video>{% else %}<img src="{{ m.text[8:] }}" alt="Photo" loading="lazy">{% endif %}<small>{{ m.at|ist('%d %b, %I:%M %p') }}</small></div>{% elif m.text.startswith('[') and m.direction != 'in' and ']' in m.text[:20] %}<div class="sysline">{{ m.text }}</div>{% else %}<div class="bubble {{ 'in' if m.direction == 'in' else 'out' }}">{{ m.text }}<small>{% if m.direction == 'out' %}<span class="who">{{ 'Staff' if m.source == 'staff' else 'AI' }}</span>{% endif %}{{ m.at|ist('%d %b, %I:%M %p') }}{% if m.source == 'voice' %} · voice note{% endif %}</small></div>{% endif %}{% endfor %}</div>
     <form method="post" action="{{ BASE }}/conversations/{{ current|urlq }}/send" class="composer">{{ csrf_field(csrf) }}<input name="text" placeholder="Reply as staff (pause the bot first)" autocomplete="off"><button class="btn primary">Send</button></form>
     {% else %}{{ empty("Select a conversation") }}{% endif %}
   </section>

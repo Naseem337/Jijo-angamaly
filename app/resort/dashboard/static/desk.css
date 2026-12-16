@@ -351,6 +351,7 @@ html body .mg-foot{display:flex;justify-content:space-between;align-items:center
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-bottom:14px}
 .ph{margin:0;position:relative;border-radius:10px;overflow:hidden;border:1px solid var(--line);background:var(--g50)}
 .ph img{width:100%;aspect-ratio:4/3;object-fit:cover;display:block}
+.ph video{width:100%;aspect-ratio:4/3;object-fit:contain;display:block;background:#111}
 .ph.cover{outline:2px solid var(--g900);outline-offset:-2px}
 .ph-badge{position:absolute;left:8px;top:8px;background:rgba(23,23,23,.85);color:#fff;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px}
 .ph figcaption{display:flex;flex-direction:column;gap:6px;padding:8px}.ph figcaption form{margin:0;display:flex;gap:6px;align-items:center;min-width:0}

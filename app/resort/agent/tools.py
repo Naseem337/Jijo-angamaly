@@ -1000,7 +1000,8 @@ class AgentTools:
         if enq.per_person and args.get("stay_type"):  # saved as soon as the guest names it, even before the dates
             if hit := packages.stay_for(packages.doc_of(prop), str(args["stay_type"])):
                 enq.stay_type = hit["id"]
-                enq.asked.pop("stay", None)  # the question is answered: it may be asked again only after a change
+                if enq.asked.pop("stay", None):  # the question is answered: it may be asked again only after a change
+                    enq.asked["stay_chosen"] = 1  # a stay picked in answer to 'Which one do you prefer ?' (owner, 2026-12-16)
         wish, enq.photo_wish = cur.photo_wish, None  # photos asked for before the resort was known
 
         # the stay as the AI passes it; what it leaves out stays as saved (a field the AI forgets is never lost)
@@ -1463,6 +1464,11 @@ class AgentTools:
         why = {s["id"]: self._units_fit(prop, s, ci, co, adults, pb["id"] if pb else None) for s in stays}
         free = [s for s in stays if why[s["id"]] is None]
         notice, offer = "", None
+        if (stay is not None and len(free) > 1 and not enq.asked.get("stay") and not enq.asked.get("stay_chosen")
+                and not enq.companion_of):
+            # owner, 2026-12-16: a stay named before or with the dates still gets the package details, every free stay's
+            # photos and 'Which one do you prefer ?'; the guest's answer to that question is the stay
+            stay = None
         if stay is not None and why.get(stay["id"]) and free and not enq.companion_of:
             notice, stay = f"Sorry, {stay['name']} is not available for your dates.", None
         if stay is None and len(free) == 1:
